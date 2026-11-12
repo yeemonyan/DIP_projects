@@ -1,0 +1,368 @@
+"""Web 演示服务: 特征点检测 / 匹配 / RANSAC / 单应配准。
+
+只依赖标准库 + OpenCV, 不引入 FastAPI, 好处是零额外安装、拷到哪台机器都能跑。
+
+路由:
+    GET  /                     前端页面
+    GET  /static/<file>        静态资源
+    GET  /api/sequences        可用数据集序列
+    GET  /api/frame            取某一帧(缩略图/原图)
+    POST /api/process          两张图配准
+    POST /api/camera           实时帧配准(与参考图)
+
+启动: python -m app.server --port 8000
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import mimetypes
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+
+from dip import features, homography, match, register, viz
+from dip.run import pipeline
+from dip.tum import TUMSequence
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = Path(__file__).resolve().parent / "static"
+DATA = ROOT / "data" / "tum"
+
+_SEQ_CACHE: dict[str, TUMSequence] = {}
+_REF_CACHE: dict[str, dict] = {}
+_LOCK = threading.Lock()
+
+
+# --------------------------------------------------------------------------- #
+# 编解码
+# --------------------------------------------------------------------------- #
+def decode_dataurl(s: str) -> np.ndarray | None:
+    if not s:
+        return None
+    if "," in s:
+        s = s.split(",", 1)[1]
+    try:
+        buf = np.frombuffer(base64.b64decode(s), np.uint8)
+    except Exception:
+        return None
+    return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+
+def encode_jpg(img: np.ndarray, quality: int = 85) -> str:
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+def get_seq(name: str) -> TUMSequence:
+    with _LOCK:
+        if name not in _SEQ_CACHE:
+            _SEQ_CACHE[name] = TUMSequence(DATA / name)
+        return _SEQ_CACHE[name]
+
+
+def resize_max(img: np.ndarray, max_w: int) -> np.ndarray:
+    if max_w and img.shape[1] > max_w:
+        s = max_w / img.shape[1]
+        img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    return img
+
+
+# --------------------------------------------------------------------------- #
+# 处理
+# --------------------------------------------------------------------------- #
+def stats_from(est, ms, t) -> dict:
+    return {
+        "matches": len(ms),
+        "inliers": int(est.n_inliers),
+        "inlier_ratio": round(float(est.inlier_ratio), 4),
+        "rms": None if not np.isfinite(est.rms) else round(float(est.rms), 3),
+        "iters": int(est.n_iters),
+        "ok": bool(est.ok),
+        "reason": est.reason,
+        "time": {k: round(v, 1) for k, v in t.items()},
+    }
+
+
+def render_result(a: np.ndarray, b: np.ndarray, r: dict, p: dict) -> dict:
+    ra, rb, ms, est = r["res_a"], r["res_b"], r["matches"], r["est"]
+    H = est.model if est.ok else None
+    H3 = None
+    if H is not None:
+        H3 = np.vstack([H, [0.0, 0.0, 1.0]]) if np.asarray(H).shape == (2, 3) else np.asarray(H)
+
+    kp_a = viz.draw_keypoints(viz.to_gray3(a), ra.points, ra.response)
+    kp_b = viz.draw_keypoints(viz.to_gray3(b), rb.points, rb.response)
+    raw = viz.match_canvas(a, b, ms.src_pts, ms.dst_pts, None, max_lines=int(p.get("max_lines", 60)))
+    masked = viz.match_canvas(a, b, ms.src_pts, ms.dst_pts, est.mask, max_lines=int(p.get("max_lines", 60)))
+
+    out = {
+        "kp_a": encode_jpg(kp_a, 82),
+        "kp_b": encode_jpg(kp_b, 82),
+        "matches": encode_jpg(raw, 82),
+        "matches_ransac": encode_jpg(masked, 82),
+        "registered": "",
+        "before_after": "",
+        "panel": "",
+        "stats": stats_from(est, ms, r["time"]),
+    }
+    out["stats"]["kp_a"] = len(ra)
+    out["stats"]["kp_b"] = len(rb)
+
+    rows = []
+    if H3 is not None:
+        warped = register.warp_b_to_a(b, H3, a.shape[:2])
+        ov, cov = register.overlap(a, warped)
+        ncc_v = register.ncc(features.to_gray(a), features.to_gray(warped), ov)
+        chk = register.checker_overlay(a, warped, 32)
+        alpha = register.alpha_overlay(a, warped, 0.5)
+        corners = register.warp_corners(H3, b.shape[:2])
+        t1 = viz._banner(viz.draw_quad(chk, corners), "棋盘格叠加")
+        t2 = viz._banner(viz.draw_quad(alpha, corners), "半透明叠加 + B 边界")
+        reg = viz.stack_h([t1, t2])
+        out["registered"] = encode_jpg(reg, 82)
+        out["stats"].update({"coverage": round(float(cov), 4),
+                             "ncc": None if not np.isfinite(ncc_v) else round(float(ncc_v), 4)})
+        kp_row = viz.stack_h([viz._banner(kp_a, f"A 关键点 {len(ra)}"),
+                              viz._banner(kp_b, f"B 关键点 {len(rb)}")])
+        rows += [kp_row,
+                 viz._banner(raw, f"初始匹配 {len(ms)} 对"),
+                 viz._banner(masked, f"RANSAC 内点 {est.n_inliers} / {len(ms)}"),
+                 reg]
+
+        if r["H_all"] is not None:
+            Ha = r["H_all"]
+            Ha3 = np.vstack([Ha, [0.0, 0.0, 1.0]]) if np.asarray(Ha).shape == (2, 3) else Ha
+            wb_ = register.warp_b_to_a(b, Ha3, a.shape[:2])
+            ovb, _ = register.overlap(a, wb_)
+            ncc_b = register.ncc(features.to_gray(a), features.to_gray(wb_), ovb)
+            b1 = viz._banner(viz.draw_quad(wb_, corners, color=(0, 0, 255)),
+                             f"剔除前(全部点最小二乘) NCC={ncc_b:.3f}")
+            b2 = viz._banner(viz.draw_quad(warped, corners),
+                             f"剔除后(RANSAC 重估) NCC={ncc_v:.3f}")
+            ba = viz.stack_h([b1, b2])
+            out["before_after"] = encode_jpg(ba, 82)
+            out["stats"]["ncc_before"] = None if not np.isfinite(ncc_b) else round(float(ncc_b), 4)
+            rows += [ba]
+    else:
+        fail = viz._banner(viz.to_gray3(b), f"配准失败: {est.reason or '未得到有效变换'}")
+        out["registered"] = encode_jpg(fail, 82)
+        rows += [viz._banner(kp_a, "A 关键点"), viz._banner(kp_b, "B 关键点"),
+                 viz._banner(raw, f"初始匹配 {len(ms)} 对"), fail]
+
+    if rows and p.get("want_panel"):
+        w = min(max(x.shape[1] for x in rows), 1200)
+        panel = viz.stack_v([viz.fit_width(x, w) for x in rows])
+        out["panel"] = encode_jpg(panel, 78)
+    return out
+
+
+def do_process(a: np.ndarray, b: np.ndarray, p: dict) -> dict:
+    mw = int(p.get("max_width", 640))
+    a, b = resize_max(a, mw), resize_max(b, mw)
+    t0 = time.perf_counter()
+    r = pipeline(a, b, p.get("detector", "sift"), p.get("model", "homography"),
+                 float(p.get("ratio", 0.75)), float(p.get("thresh", 3.0)), int(p.get("seed", 0)))
+    total = (time.perf_counter() - t0) * 1e3
+    out = render_result(a, b, r, p)
+    out["stats"]["total_ms"] = round(total, 1)
+    out["stats"]["size"] = [int(a.shape[1]), int(a.shape[0])]
+    return out
+
+
+def do_camera(frame: np.ndarray, ref: dict, p: dict) -> dict:
+    """实时: 与参考图匹配, 把参考图按单应贴到当前视角(AR 叠加)。"""
+    t0 = time.perf_counter()
+    a = ref["image"]          # 参考图 A
+    b = resize_max(frame, int(p.get("max_width", 480)))
+
+    t1 = time.perf_counter()
+    rb = features.detect(p.get("detector", "sift"), features.to_gray(b))
+    t_det = (time.perf_counter() - t1) * 1e3
+
+    t1 = time.perf_counter()
+    ms = match.match_pair(ref["res"], rb, ratio=float(p.get("ratio", 0.75)), mutual=True)
+    est = homography.ransac(ms.src_pts, ms.dst_pts, p.get("model", "homography"),
+                            thresh=float(p.get("thresh", 3.0)), seed=0)
+    t_geo = (time.perf_counter() - t1) * 1e3
+
+    vis = b.copy()
+    if est.ok:
+        H = np.asarray(est.model)
+        H3 = np.vstack([H, [0.0, 0.0, 1.0]]) if H.shape == (2, 3) else H
+        Hinv = np.linalg.inv(H3)                      # 参考图坐标 -> 当前帧坐标
+        ar = register.warp_b_to_a(a, Hinv, b.shape[:2])
+        vis = register.alpha_overlay(vis, ar, 0.55)
+        vis = viz.draw_quad(vis, register.warp_corners(H3, a.shape[:2]), color=(0, 255, 255))
+
+    vis = viz.draw_keypoints(vis, rb.points, rb.response, radius=2, max_pts=300)
+    vis = viz._banner(
+        vis,
+        f"{'已锁定' if est.ok else '未识别'}  内点 {est.n_inliers}/{len(ms)}  "
+        f"内点率 {est.inlier_ratio*100:.0f}%  {((time.perf_counter()-t0)*1e3):.0f}ms",
+        size=18,
+    )
+    return {
+        "image": encode_jpg(vis, 80),
+        "stats": stats_from(est, ms, {"detect_ms": t_det, "match_ms": t_geo, "ransac_ms": 0.0,
+                                      "total_ms": (time.perf_counter() - t0) * 1e3}),
+    }
+
+
+def build_ref(payload: dict, p: dict) -> dict:
+    """构造/复用参考图的特征(缓存, 避免每帧重算)。"""
+    src = payload.get("ref") or {}
+    if src.get("type") == "dataset":
+        key = f"ds:{src.get('seq')}:{src.get('idx')}"
+    else:
+        key = f"img:{hash(src.get('data', ''))}"
+    with _LOCK:
+        hit = _REF_CACHE.get(key)
+    if hit and hit.get("detector") == p.get("detector", "sift") and hit.get("max_width") == int(p.get("max_width", 480)):
+        return hit
+
+    if src.get("type") == "dataset":
+        seq = get_seq(src["seq"])
+        img = seq.load(int(src.get("idx", 0)))
+    else:
+        img = decode_dataurl(src.get("data", ""))
+    if img is None:
+        raise ValueError("参考图无效")
+    img = resize_max(img, int(p.get("max_width", 480)))
+    ref = {
+        "image": img,
+        "res": features.detect(p.get("detector", "sift"), features.to_gray(img)),
+        "detector": p.get("detector", "sift"),
+        "max_width": int(p.get("max_width", 480)),
+    }
+    with _LOCK:
+        _REF_CACHE[key] = ref
+        if len(_REF_CACHE) > 8:
+            for k in list(_REF_CACHE)[:4]:
+                _REF_CACHE.pop(k, None)
+    return ref
+
+
+# --------------------------------------------------------------------------- #
+# HTTP
+# --------------------------------------------------------------------------- #
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "DIPDemo/1.0"
+
+    def log_message(self, fmt, *args):
+        if "/api/" in str(args[0]) if args else False:
+            return
+        print(f"[web] {self.address_string()} {fmt % args}")
+
+    # ---------- 工具 ----------
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(n) if n else b"{}"
+        return json.loads(raw.decode("utf-8") or "{}")
+
+    # ---------- 路由 ----------
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        try:
+            if u.path in ("/", "/index.html"):
+                return self._file(STATIC / "index.html")
+            if u.path.startswith("/static/"):
+                return self._file(STATIC / u.path[len("/static/"):])
+            if u.path == "/api/sequences":
+                return self._json({"sequences": self._sequences()})
+            if u.path == "/api/frame":
+                seq = get_seq(q.get("seq", ["fr1_desk"])[0])
+                idx = max(0, min(int(q.get("idx", ["0"])[0]), len(seq) - 1))
+                img = seq.load(idx)
+                w = int(q.get("w", ["640"])[0])
+                if w:
+                    img = resize_max(img, w)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                return self._send(200, buf.tobytes(), "image/jpeg")
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        except Exception as e:
+            traceback.print_exc()
+            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        try:
+            payload = self._body()
+            if u.path == "/api/process":
+                a = decode_dataurl(payload.get("a", ""))
+                b = decode_dataurl(payload.get("b", ""))
+                if a is None or b is None:
+                    return self._json({"error": "请先提供两张图像"}, 400)
+                return self._json(do_process(a, b, payload.get("params", {})))
+            if u.path == "/api/camera":
+                frame = decode_dataurl(payload.get("frame", ""))
+                if frame is None:
+                    return self._json({"error": "帧为空"}, 400)
+                p = payload.get("params", {})
+                ref = build_ref(payload, p)
+                return self._json(do_camera(frame, ref, p))
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        except Exception as e:
+            traceback.print_exc()
+            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def _file(self, path: Path):
+        if not path.exists() or not path.is_file():
+            return self._send(404, b"not found", "text/plain; charset=utf-8")
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        return self._send(200, path.read_bytes(), ctype)
+
+    def _sequences(self) -> list[dict]:
+        out = []
+        if DATA.exists():
+            for d in sorted(DATA.iterdir()):
+                if (d / "rgb").is_dir():
+                    n = len(list((d / "rgb").glob("*.png")))
+                    if n:
+                        out.append({"name": d.name, "frames": n})
+        return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--host", default="127.0.0.1")
+    args = ap.parse_args(argv)
+
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"[web] http://{args.host}:{args.port}  (Ctrl+C 退出)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[web] bye")
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
