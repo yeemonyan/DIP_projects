@@ -222,8 +222,16 @@ def do_camera(frame: np.ndarray, ref: dict, p: dict) -> dict:
 
 
 def build_ref(payload: dict, p: dict) -> dict:
-    """构造/复用参考图的特征(缓存, 避免每帧重算)。"""
-    src = payload.get("ref") or {}
+    """构造/复用参考图的特征(缓存, 避免每帧重算)。
+
+    前端传来的 ref 有两种形态: 数据集帧是 {type:'dataset', seq, idx}, 上传的图是 dataURL 字符串。
+    这里统一成字典, 否则会在 .get() 上抛 AttributeError。
+    """
+    src = payload.get("ref")
+    if isinstance(src, str):
+        src = {"type": "image", "data": src}
+    elif not isinstance(src, dict):
+        src = {}
     if src.get("type") == "dataset":
         key = f"ds:{src.get('seq')}:{src.get('idx')}"
     else:
@@ -276,7 +284,10 @@ def do_recon(payload: dict) -> dict:
 
     c = pts.mean(axis=0)
     r = float(np.percentile(np.linalg.norm(pts - c, axis=1), 90)) or 1.0
-    norm = ((pts - c) / r).astype(np.float32)
+    # 用固定尺度(1.2 m)归一化, 而不是按当前点云半径 —— 否则帧数一多, 覆盖面变大,
+    # 画面被自动缩小, 看起来就"越重建越糊"。场景特别大时才退回自适应。
+    scale = 1.2 if r < 2.0 else r
+    norm = ((pts - c) / scale).astype(np.float32)
 
     # 同视角对照图: 重建点云从第 0 帧的视角渲染, 与原图并排
     K = rgbd.K_FR1
@@ -290,6 +301,7 @@ def do_recon(payload: dict) -> dict:
         "rgb": base64.b64encode(np.ascontiguousarray(cols).tobytes()).decode(),
         "n": int(len(norm)),
         "radius_m": round(r, 3),
+        "scale_m": round(scale, 3),
         "center": [round(float(v), 3) for v in c],
         "identity": encode_jpg(comp, 82),
         "stats": {**res.stats,

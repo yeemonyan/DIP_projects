@@ -448,20 +448,26 @@ function loopCloud() {
 requestAnimationFrame(loopCloud);
 
 canvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
   view.dragging = true;
   view.last = { x: e.clientX, y: e.clientY };
-  canvas.setPointerCapture(e.pointerId);
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
+  e.preventDefault();
 });
 canvas.addEventListener("pointermove", (e) => {
-  if (!view.dragging || !view.last) return;
+  if (!view.dragging) return;
+  if (e.buttons === 0) { view.dragging = false; view.last = null; return; }  // 在画布外松开
+  if (!view.last) { view.last = { x: e.clientX, y: e.clientY }; return; }
   const dx = e.clientX - view.last.x, dy = e.clientY - view.last.y;
   view.last = { x: e.clientX, y: e.clientY };
-  view.yaw += dx * 0.01;
-  view.pitch = Math.max(-1.3, Math.min(1.3, view.pitch + dy * 0.008));
+  view.yaw += dx * 0.008;                       // 不设上限, 可以一直转
+  view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + dy * 0.006));
   dirty = true;
 });
-["pointerup", "pointercancel", "pointerleave"].forEach((ev) =>
-  canvas.addEventListener(ev, () => { view.dragging = false; view.last = null; }));
+/* 只在 window 上收尾: 不能在 canvas 的 pointerleave 上停,
+   否则鼠标一移出画布就停止拖拽, 表现为"转到一半卡住"。 */
+["pointerup", "pointercancel"].forEach((ev) =>
+  window.addEventListener(ev, () => { view.dragging = false; view.last = null; }));
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   view.zoom = Math.max(0.35, Math.min(5, view.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
@@ -497,7 +503,7 @@ $("#reconRun").onclick = async () => {
     $("#reconInfo").textContent = `${s.seq} · ${s.frames} 帧 · ${d.n.toLocaleString()} 点`;
     $("#reconIdentity").src = d.identity;
     $("#reconIdentity").style.display = "block";
-    $("#capIdentity").textContent = `尺度半径 ${d.radius_m} m`;
+    $("#capIdentity").textContent = `场景半径 ${d.radius_m} m · 画面基准 ${d.scale_m} m`;
     $("#reconStats").innerHTML = chips([
       ["位姿", `${s.pose_ok}/${s.pose_total}`, s.pose_ok === s.pose_total ? "ok" : ""],
       ["内点中位", s.inlier_median.toFixed(0)],
@@ -523,6 +529,8 @@ async function loadReconSeqs() {
     $("#reconSeq").innerHTML = list.length
       ? list.map((s) => `<option value="${s.name}">${s.name}（可用 ${s.frames} 帧）</option>`).join("")
       : '<option value="">无（缺少深度图）</option>';
+    const want = new URLSearchParams(location.search).get("seq");
+    if (want && list.some((s) => s.name === want)) $("#reconSeq").value = want;
   } catch (e) { /* 忽略 */ }
 }
 
