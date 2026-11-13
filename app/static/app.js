@@ -1,4 +1,4 @@
-﻿/* 前端逻辑: 图片配准 + 实时摄像头 */
+/* 前端逻辑: 图片配准 + 实时摄像头 */
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -11,6 +11,9 @@ const state = {
   busy: false,
   camRunning: false,
   camBusy: false,
+  simMode: false,
+  simIdx: 0,
+  frameNo: 0,
   fps: [],
 };
 
@@ -287,7 +290,7 @@ const camCanvas = document.createElement("canvas");
 
 function camParams() {
   const p = params();
-  p.max_width = 480;   // 实时模式统一降分辨率
+  p.max_width = 640;   // 实时模式分辨率
   return p;
 }
 
@@ -308,12 +311,15 @@ $("#camToggle").onclick = async () => {
       } catch (e) { /* 忽略 */ }
     }
   }
+  state.simMode = $("#camSim").checked;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false,
-    });
-    video.srcObject = stream;
-    await video.play();
+    if (!state.simMode) {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+    }
     state.camRunning = true;
     $("#camToggle").textContent = "停止";
     $("#camSnap").disabled = false;
@@ -336,16 +342,32 @@ function stopCam() {
 
 async function loopCamera() {
   if (!state.camRunning || state.camBusy) return;
-  if (!video.videoWidth) { requestAnimationFrame(loopCamera); return; }
   state.camBusy = true;
   const t0 = performance.now();
   try {
-    const w = 480, h = Math.round((video.videoHeight / video.videoWidth) * w);
-    camCanvas.width = w; camCanvas.height = h;
-    camCanvas.getContext("2d").drawImage(video, 0, 0, w, h);
-    const frame = camCanvas.toDataURL("image/jpeg", 0.72);
-    const d = await postJSON("/api/camera", { frame, ref: state.ref, params: camParams() });
+    let frame;
+    if (state.simMode) {
+      const idx = 10 + (state.simIdx++ % 40);   // 从第 10 帧起, 与参考图 #0 拉开距离
+      const r = await fetch(`/api/frame?seq=fr1_desk&idx=${idx}&w=800`);
+      const bmp = await createImageBitmap(await r.blob());
+      const w = 640, h = Math.round((bmp.height / bmp.width) * w);
+      camCanvas.width = w; camCanvas.height = h;
+      camCanvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+      frame = camCanvas.toDataURL("image/jpeg", 0.72);
+    } else {
+      if (!video.videoWidth) { state.camBusy = false; requestAnimationFrame(loopCamera); return; }
+      const w = 640, h = Math.round((video.videoHeight / video.videoWidth) * w);
+      camCanvas.width = w; camCanvas.height = h;
+      camCanvas.getContext("2d").drawImage(video, 0, 0, w, h);
+      frame = camCanvas.toDataURL("image/jpeg", 0.72);
+    }
+    const wantM = (state.frameNo++ % 4 === 0);
+    const cp = camParams();
+    cp.want_matches = wantM;
+    const d = await postJSON("/api/camera", { frame, ref: state.ref, params: cp });
     $("#camOut").src = d.image;
+    if (d.matches) $("#camMatch").src = d.matches;   // 每 4 帧刷新一次对应关系图
+    $("#capCamMatch").textContent = `${d.stats.matches} 对 · 内点 ${d.stats.inliers}`;
     const s = d.stats;
     const dt = performance.now() - t0;
     state.fps.push(dt);
@@ -461,7 +483,7 @@ canvas.addEventListener("pointermove", (e) => {
   const dx = e.clientX - view.last.x, dy = e.clientY - view.last.y;
   view.last = { x: e.clientX, y: e.clientY };
   view.yaw += dx * 0.008;                       // 不设上限, 可以一直转
-  view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + dy * 0.006));
+  view.pitch += dy * 0.006;   // 不设限, 可以翻到正面/背面
   dirty = true;
 });
 /* 只在 window 上收尾: 不能在 canvas 的 pointerleave 上停,
@@ -555,6 +577,11 @@ async function loadReconSeqs() {
     if (q.get("tab") === "recon") switchTab("recon");
     await loadReconSeqs();
     if (q.get("autorecon")) { switchTab("recon"); $("#reconRun").click(); }
+    if (q.get("camsim")) {
+      switchTab("cam");
+      $("#camSim").checked = true;
+      setTimeout(() => $("#camToggle").click(), 400);
+    }
     if (q.has("autorun")) runPair();
   } catch (e) {
     setStatus("初始化失败: " + e.message, "err");

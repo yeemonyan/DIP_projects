@@ -22,6 +22,7 @@ class ReconResult:
     frames: list
     steps: list
     stats: dict = field(default_factory=dict)
+    K: np.ndarray | None = None
 
 
 def build_pairs(seq: TUMSequence, count: int, tol: float = 0.02):
@@ -54,6 +55,7 @@ def reconstruct(
     max_depth: float = 2.2,
     ratio: float = 0.8,
     detector: str = "sift",
+    K: np.ndarray | None = None,
     progress=None,
 ) -> ReconResult:
     """从序列重建点云。progress(i, n) 可选, 用于前端显示进度。"""
@@ -67,7 +69,7 @@ def reconstruct(
         frames.append({"idx": i, "img": img, "depth": rgbd.load_depth(dpath),
                        "gray": features.to_gray(img)})
 
-    K = rgbd.K_FR1
+    K = K if K is not None else rgbd.intrinsics_for(seq.name)
     poses = [np.eye(4)]
     steps = [{"from": frames[0]["idx"], "to": frames[0]["idx"], "inliers": 0,
               "matches": 0, "rms": 0.0, "ok": True}]
@@ -118,7 +120,7 @@ def reconstruct(
         "step_cm_median": round(float(np.median(trans)) * 100, 2) if trans else 0.0,
         "stride": stride, "voxel": voxel, "max_depth": max_depth,
     }
-    return ReconResult(pts.astype(np.float32), cols.astype(np.uint8), poses, frames, steps, stats)
+    return ReconResult(pts.astype(np.float32), cols.astype(np.uint8), poses, frames, steps, stats, K)
 
 
 def subsample(pts: np.ndarray, cols: np.ndarray, max_n: int = 80000, seed: int = 0):

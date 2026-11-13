@@ -1,4 +1,4 @@
-﻿"""生成实验报告 build_report.py -> docs/报告_v1.docx
+"""生成实验报告 build_report.py -> docs/报告_v1.docx
 
 数字全部从 out/eval/*/summary.json、ratio_summary.csv 与自测读入, 不手抄, 保证与代码一致。
 用法: python docs/build_report.py

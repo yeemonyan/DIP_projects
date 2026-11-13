@@ -15,10 +15,22 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-# TUM freiburg1 的官方内参
-K_FR1 = np.array([[517.306408, 0.0, 318.643040],
-                  [0.0, 516.469215, 255.313989],
-                  [0.0, 0.0, 1.0]], dtype=np.float64)
+# TUM 各代的官方内参(fx, fy, cx, cy)。fr1/fr2/fr3 是不同的相机, 混用会导致重建变形。
+_K_RAW = {
+    "fr1": (517.306408, 516.469215, 318.643040, 255.313989),
+    "fr2": (520.908620, 521.007327, 325.141442, 249.701764),
+    "fr3": (535.4, 539.2, 320.1, 247.6),
+}
+
+
+def intrinsics_for(name: str) -> np.ndarray:
+    """按序列名前缀取内参(如 'fr1_desk' -> fr1)。未知前缀按 fr1 处理。"""
+    key = str(name)[:3].lower()
+    fx, fy, cx, cy = _K_RAW.get(key, _K_RAW["fr1"])
+    return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+K_FR1 = intrinsics_for("fr1_desk")
 DEPTH_SCALE = 5000.0   # TUM 深度图单位为 1/5000 米
 
 

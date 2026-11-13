@@ -1,4 +1,4 @@
-﻿"""诊断: 点云按"来源帧号"着色 + 每帧点云的包围盒, 用来定位错位的帧。
+"""诊断: 点云按"来源帧号"着色 + 每帧点云的包围盒, 用来定位错位的帧。
 
 用法: python scripts/diag_frames.py --seq data/tum/fr1_desk --count 20
 """

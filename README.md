@@ -38,6 +38,19 @@ python scripts/fetch_tum_hf.py --seq rgbd_dataset_freiburg1_desk --start 0 --cou
 python scripts/fetch_tum_hf.py --seq rgbd_dataset_freiburg1_room --start 0 --count 150
 ```
 
+当前已备好的序列（RGB / 深度）：
+
+| 序列 | 场景 | 帧数 |
+|---|---|---|
+| fr1_desk | 办公桌 | 200 / 61 |
+| fr1_desk2 | 办公桌（第二种布置） | 110 / 89 |
+| fr1_room | 房间 | 150 / 130 |
+| fr2_xyz | 平移扫描（fr2 相机） | 110 / 110 |
+| fr3_office | 长办公室（含人物） | 110 / 105 |
+
+深度图用 `scripts/fetch_tum_depth.py --seq fr1_room --count 130` 按时间戳配对下载。
+注意 fr1/fr2/fr3 是不同相机，内参不同，`dip/rgbd.py` 里按序列名前缀自动取。
+
 ## Web 演示
 
 ```powershell
@@ -48,8 +61,9 @@ python -m app.server --port 8010
 纯标准库 HTTP 服务（无 FastAPI/Flask 依赖），前端是原生 HTML + CSS + JS，无构建步骤。
 
 - **图片配准**：上传 / 拖拽 / 从数据集选帧；切换检测器、几何模型；比值阈值与 RANSAC 阈值滑杆即时重算；输出关键点、初始匹配、RANSAC 剔误、配准叠加、剔误前后对比五联图；可一键导出报告图。
-- **实时摄像头**：与参考图实时匹配，把参考图按单应贴到当前视角（AR 叠加），显示内点率与帧率。
-- 调试参数：`?autorun=1` 打开即跑一次，`?tab=cam` 直接进摄像头页。
+- **实时摄像头**：选定参考图后，摄像头逐帧与参考图做特征匹配、解出透视变换，再把参考图按该变换叠回实时画面（AR 对齐），并在下方给出逐点对应关系。勾选"用数据集模拟摄像头"可以不用硬件演示。
+- **三维重建**：用 RGB-D 帧做位姿链 + 点云融合，浏览器里拖拽旋转查看；附"原始帧 vs 点云同视角渲染"的校验图。
+- 调试参数：`?autorun=1` 打开即跑一次配准，`?tab=cam` 进摄像头页，`?camsim=1` 用数据集模拟摄像头，`?tab=recon&autorecon=1&seq=fr1_room` 直接重建指定序列。
 
 实测（640×480，纯 CPU）：单次配准端到端 ~200 ms，其中检测 ~60 ms、匹配+RANSAC ~10 ms；
 摄像头模式（480 宽）每帧 50–90 ms，约 11–20 fps。

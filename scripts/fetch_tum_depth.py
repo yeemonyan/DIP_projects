@@ -20,8 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 API = "https://hf-mirror.com/api/datasets/voviktyl/TUM_RGBD-SLAM/tree/main"
 BASE = "https://hf-mirror.com/datasets/voviktyl/TUM_RGBD-SLAM/resolve/main"
 FULL = {"fr1_desk": "rgbd_dataset_freiburg1_desk",
+        "fr1_desk2": "rgbd_dataset_freiburg1_desk2",
         "fr1_room": "rgbd_dataset_freiburg1_room",
-        "fr2_xyz": "rgbd_dataset_freiburg2_xyz"}
+        "fr2_xyz": "rgbd_dataset_freiburg2_xyz",
+        "fr3_office": "rgbd_dataset_freiburg3_long_office_household"}
 CTX = ssl._create_unverified_context()
 
 

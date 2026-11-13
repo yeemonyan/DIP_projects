@@ -132,3 +132,6 @@ output{color:var(--accent);font-family:Consolas,monospace;font-size:12px}
 .thumbs img{width:100%;display:block;aspect-ratio:4/3;object-fit:cover}
 .thumbs span{position:absolute;left:6px;bottom:4px;font-size:11px;color:#fff;
   text-shadow:0 1px 3px #000;font-family:Consolas,monospace}
+
+.card.intro{font-size:13px;line-height:1.75;background:linear-gradient(90deg,#15202c,#161b22);border-color:#243244}
+.card.intro b{color:var(--accent)}

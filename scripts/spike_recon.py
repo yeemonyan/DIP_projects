@@ -51,7 +51,7 @@ def main(argv=None) -> int:
     print(f"[info] 点云 {stats['points_raw']} -> {stats['points']} 点  "
           f"相邻帧位移中位 {stats['step_cm_median']}cm")
 
-    K = rgbd.K_FR1
+    K = res.K if res.K is not None else rgbd.intrinsics_for(seq.name)
     c = pts.mean(axis=0)
     radius = float(np.percentile(np.linalg.norm(pts - c, axis=1), 90)) or 1.0
 

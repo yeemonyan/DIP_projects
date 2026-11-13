@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -109,6 +109,11 @@
 
   <!-- ===================== 实时摄像头 ===================== -->
   <section id="tab-cam" class="tabpane" hidden>
+    <div class="card intro">
+      <b>这个页面在做什么：</b>把一张<strong>参考图</strong>当作"地图"，摄像头每采集一帧就和它做特征匹配，
+      解出当前画面相对参考图的透视变换，再把参考图按这个变换<strong>叠回实时画面</strong>（AR 对齐）。
+      用途是"用一张图定位你现在看的是它的哪一块"。下方同时给出逐点对应关系，可以直观看到匹配是否可信。
+    </div>
     <div class="cam-grid">
       <div class="card cam-stage">
         <div class="card-head"><b>实时画面</b><span class="dim" id="camInfo">未启动</span></div>
@@ -131,6 +136,7 @@
             <button class="btn primary" id="camToggle">启动摄像头</button>
             <button class="btn ghost" id="camSnap" disabled>抓拍</button>
           </div>
+          <label class="chk"><input type="checkbox" id="camSim" /> 用数据集模拟摄像头（无需硬件）</label>
           <div class="dim small-text" id="camHint">摄像头需要允许权限; 若浏览器不支持, 先抓拍一张再调参。</div>
         </div>
         <div class="card">
@@ -138,6 +144,11 @@
         </div>
       </aside>
     </div>
+    <figure class="card">
+      <div class="fig-head">逐点对应关系（左 = 参考图，右 = 实时画面；绿线 = RANSAC 内点，红块 = 外点）
+        <span class="dim" id="capCamMatch"></span></div>
+      <img id="camMatch" alt="实时匹配" />
+    </figure>
   </section>
 
   <!-- ===================== 三维重建 ===================== -->

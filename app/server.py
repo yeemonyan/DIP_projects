@@ -214,8 +214,19 @@ def do_camera(frame: np.ndarray, ref: dict, p: dict) -> dict:
         f"内点率 {est.inlier_ratio*100:.0f}%  {((time.perf_counter()-t0)*1e3):.0f}ms",
         size=18,
     )
+    # 对应关系可视化: 左参考图 / 右实时帧, 绿=内点 红=外点。
+    # 这张图比主画面贵得多, 由前端控制刷新频率(隔几帧一次)。
+    matches_img = ""
+    if p.get("want_matches", True):
+        pair_vis = viz.match_canvas(a, b, ms.src_pts, ms.dst_pts, est.mask,
+                                    max_lines=60, width_each=460)
+        pair_vis = viz._banner(pair_vis,
+                               f"参考图 ↔ 实时画面  匹配 {len(ms)} 对  内点 {est.n_inliers}  "
+                               f"({est.inlier_ratio*100:.0f}%)", size=17)
+        matches_img = encode_jpg(pair_vis, 76)
     return {
-        "image": encode_jpg(vis, 80),
+        "image": encode_jpg(vis, 82),
+        "matches": matches_img,
         "stats": stats_from(est, ms, {"detect_ms": t_det, "match_ms": t_geo, "ransac_ms": 0.0,
                                       "total_ms": (time.perf_counter() - t0) * 1e3}),
     }
@@ -290,7 +301,7 @@ def do_recon(payload: dict) -> dict:
     norm = ((pts - c) / scale).astype(np.float32)
 
     # 同视角对照图: 重建点云从第 0 帧的视角渲染, 与原图并排
-    K = rgbd.K_FR1
+    K = res.K if res.K is not None else rgbd.intrinsics_for(seq.name)
     base = rgbd.render_points(res.points, res.colors, K, np.eye(3), np.zeros(3), size=(640, 480), radius=1)
     comp = viz.stack_h([viz._banner(res.frames[0]["img"], "原始帧", size=18),
                         viz._banner(base, "重建点云(同视角渲染)", size=18)], gap=6)
