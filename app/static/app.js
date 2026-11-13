@@ -1,4 +1,4 @@
-/* 前端逻辑: 图片配准 + 实时摄像头 */
+﻿/* 前端逻辑: 图片配准 + 实时摄像头 */
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -376,6 +376,156 @@ $("#camSnap").onclick = async () => {
   a.click();
 };
 
+/* ---------------- 三维重建 ---------------- */
+const canvas = $("#cloudCanvas");
+const cctx = canvas.getContext("2d");
+const view = { yaw: 0.55, pitch: 0.16, zoom: 1.05, dragging: false, spin: true, cloud: null, last: null };
+let imgData = null, zbuf = null, dirty = false;
+
+(function initBuffers() {
+  const W = canvas.width, H = canvas.height;
+  imgData = cctx.createImageData(W, H);
+  zbuf = new Float32Array(W * H);
+})();
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+function drawCloud() {
+  const cl = view.cloud;
+  if (!cl) return;
+  const W = canvas.width, H = canvas.height;
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) { d[i] = 13; d[i + 1] = 16; d[i + 2] = 21; d[i + 3] = 255; }
+  zbuf.fill(1e9);
+
+  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
+  const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  const f = 1.15 * Math.min(W, H) * view.zoom;
+  const cx = W / 2, cyy = H / 2, n = cl.n, X = cl.xyz, C = cl.rgb;
+
+  for (let i = 0; i < n; i++) {
+    const x0 = X[3 * i], y0 = X[3 * i + 1], z0 = X[3 * i + 2];
+    const x1 = cy * x0 + sy * z0;
+    const z1 = -sy * x0 + cy * z0;
+    const y1 = cp * y0 - sp * z1;
+    const z2 = sp * y0 + cp * z1;
+    const zc = z2 + 2.6;
+    if (zc <= 0.05) continue;
+    const u = (cx + f * x1 / zc) | 0;
+    const v = (cyy - f * y1 / zc) | 0;
+    if (u < 0 || u >= W || v < 0 || v >= H) continue;
+    const cr = C[3 * i], cg = C[3 * i + 1], cb = C[3 * i + 2];
+    // 2x2 点刷, 让 8 万点在 900x620 上不至于太稀
+    for (let dy = 0; dy < 2; dy++) {
+      const vv = v + dy;
+      if (vv >= H) break;
+      for (let dx = 0; dx < 2; dx++) {
+        const uu = u + dx;
+        if (uu >= W) break;
+        const idx = vv * W + uu;
+        if (zc < zbuf[idx]) {
+          zbuf[idx] = zc;
+          const o = idx * 4;
+          d[o] = cr; d[o + 1] = cg; d[o + 2] = cb;
+        }
+      }
+    }
+  }
+  cctx.putImageData(imgData, 0, 0);
+}
+
+function loopCloud() {
+  if (document.hidden || $('#tab-recon').hidden) { requestAnimationFrame(loopCloud); return; }
+  if (view.spin && !view.dragging && view.cloud) { view.yaw += 0.003; dirty = true; }
+  if (dirty && view.cloud) { drawCloud(); dirty = false; }
+  requestAnimationFrame(loopCloud);
+}
+requestAnimationFrame(loopCloud);
+
+canvas.addEventListener("pointerdown", (e) => {
+  view.dragging = true;
+  view.last = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!view.dragging || !view.last) return;
+  const dx = e.clientX - view.last.x, dy = e.clientY - view.last.y;
+  view.last = { x: e.clientX, y: e.clientY };
+  view.yaw += dx * 0.01;
+  view.pitch = Math.max(-1.3, Math.min(1.3, view.pitch + dy * 0.008));
+  dirty = true;
+});
+["pointerup", "pointercancel", "pointerleave"].forEach((ev) =>
+  canvas.addEventListener(ev, () => { view.dragging = false; view.last = null; }));
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  view.zoom = Math.max(0.35, Math.min(5, view.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+  dirty = true;
+}, { passive: false });
+
+$("#reconSpin").onchange = (e) => { view.spin = e.target.checked; };
+$("#reconCount").oninput = (e) => ($("#reconCountOut").textContent = e.target.value);
+$("#reconDepth").oninput = (e) => ($("#reconDepthOut").textContent = parseFloat(e.target.value).toFixed(1));
+
+$("#reconRun").onclick = async () => {
+  const seq = $("#reconSeq").value;
+  if (!seq) { setStatus("没有可重建的序列（需要深度图）", "err"); return; }
+  const btn = $("#reconRun");
+  btn.disabled = true;
+  setStatus("重建中…", "busy");
+  $("#reconInfo").textContent = "计算中，请稍候";
+  const t0 = performance.now();
+  try {
+    const d = await postJSON("/api/recon", {
+      seq,
+      count: parseInt($("#reconCount").value, 10),
+      max_depth: parseFloat($("#reconDepth").value),
+    });
+    const raw = b64ToBytes(d.xyz);
+    view.cloud = {
+      xyz: new Float32Array(raw.buffer, raw.byteOffset, d.n * 3),
+      rgb: b64ToBytes(d.rgb),
+      n: d.n,
+    };
+    dirty = true;
+    const s = d.stats;
+    $("#reconInfo").textContent = `${s.seq} · ${s.frames} 帧 · ${d.n.toLocaleString()} 点`;
+    $("#reconIdentity").src = d.identity;
+    $("#reconIdentity").style.display = "block";
+    $("#capIdentity").textContent = `尺度半径 ${d.radius_m} m`;
+    $("#reconStats").innerHTML = chips([
+      ["位姿", `${s.pose_ok}/${s.pose_total}`, s.pose_ok === s.pose_total ? "ok" : ""],
+      ["内点中位", s.inlier_median.toFixed(0)],
+      ["RMS", s.rms_median.toFixed(2) + "px"],
+      ["点云", d.n.toLocaleString()],
+      ["原始点", s.points_raw.toLocaleString()],
+      ["相邻帧位移", s.step_cm_median + "cm"],
+      ["耗时", s.elapsed_s < 0.3 ? "缓存" : s.elapsed_s + "s"],
+    ]);
+    setStatus(`重建完成 · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  } catch (e) {
+    setStatus("重建失败: " + e.message, "err");
+    $("#reconInfo").textContent = "拖拽旋转 · 滚轮缩放";
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+async function loadReconSeqs() {
+  try {
+    const d = await (await fetch("/api/recon/sequences")).json();
+    const list = d.sequences || [];
+    $("#reconSeq").innerHTML = list.length
+      ? list.map((s) => `<option value="${s.name}">${s.name}（可用 ${s.frames} 帧）</option>`).join("")
+      : '<option value="">无（缺少深度图）</option>';
+  } catch (e) { /* 忽略 */ }
+}
+
 /* 启动时尝试载入一对默认图, 让页面打开就能跑 */
 (async function boot() {
   try {
@@ -394,6 +544,9 @@ $("#camSnap").onclick = async () => {
     // 调试入口: ?autorun 自动跑一次, ?tab=cam 直接打开摄像头页
     const q = new URLSearchParams(location.search);
     if (q.get("tab") === "cam") switchTab("cam");
+    if (q.get("tab") === "recon") switchTab("recon");
+    await loadReconSeqs();
+    if (q.get("autorecon")) { switchTab("recon"); $("#reconRun").click(); }
     if (q.has("autorun")) runPair();
   } catch (e) {
     setStatus("初始化失败: " + e.message, "err");

@@ -16,6 +16,7 @@
   <nav>
     <button class="tab active" data-tab="pair">图片配准</button>
     <button class="tab" data-tab="cam">实时摄像头</button>
+    <button class="tab" data-tab="recon">三维重建</button>
   </nav>
   <div id="status" class="status">就绪</div>
 </header>
@@ -137,6 +138,44 @@
         </div>
       </aside>
     </div>
+  </section>
+
+  <!-- ===================== 三维重建 ===================== -->
+  <section id="tab-recon" class="tabpane" hidden>
+    <div class="recon-grid">
+      <div class="card cam-stage">
+        <div class="card-head"><b>点云视图</b><span class="dim" id="reconInfo">拖拽旋转 · 滚轮缩放</span></div>
+        <div class="recon-holder">
+          <canvas id="cloudCanvas" width="900" height="620"></canvas>
+        </div>
+      </div>
+      <aside class="cam-side">
+        <div class="card">
+          <div class="card-head"><b>重建参数</b></div>
+          <label class="field">序列
+            <select id="reconSeq"></select>
+          </label>
+          <label class="field">帧数 <output id="reconCountOut">40</output>
+            <input type="range" id="reconCount" min="15" max="60" step="5" value="40" />
+          </label>
+          <label class="field">深度截断 <output id="reconDepthOut">2.2</output> m
+            <input type="range" id="reconDepth" min="1.2" max="4" step="0.2" value="2.2" />
+          </label>
+          <div class="row">
+            <button class="btn primary" id="reconRun">开始重建</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="reconSpin" checked /> 自动旋转</label>
+          <div class="dim small-text">深度图来自 TUM RGB-D 的 Kinect 采集；重建约需 3–6 秒。</div>
+        </div>
+        <div class="card">
+          <div class="stats vertical" id="reconStats"><span class="dim">尚未重建</span></div>
+        </div>
+      </aside>
+    </div>
+    <figure class="card">
+      <div class="fig-head">同视角校验：原始帧 vs 重建点云按同一相机参数渲染 <span class="dim" id="capIdentity"></span></div>
+      <img id="reconIdentity" alt="校验" />
+    </figure>
   </section>
 </main>
 

@@ -29,6 +29,8 @@ import cv2
 import numpy as np
 
 from dip import features, homography, match, register, viz
+from dip import recon as recon_mod
+from dip import rgbd
 from dip.run import pipeline
 from dip.tum import TUMSequence
 
@@ -38,6 +40,7 @@ DATA = ROOT / "data" / "tum"
 
 _SEQ_CACHE: dict[str, TUMSequence] = {}
 _REF_CACHE: dict[str, dict] = {}
+_RECON_CACHE: dict[tuple, dict] = {}
 _LOCK = threading.Lock()
 
 
@@ -252,6 +255,71 @@ def build_ref(payload: dict, p: dict) -> dict:
     return ref
 
 
+def do_recon(payload: dict) -> dict:
+    """执行 RGB-D 重建, 返回给浏览器的点云(居中且归一化)与统计。结果按参数缓存。"""
+    name = str(payload.get("seq", "fr1_desk"))
+    count = int(payload.get("count", 40))
+    stride = int(payload.get("stride", 2))
+    voxel = float(payload.get("voxel", 0.006))
+    max_depth = float(payload.get("max_depth", 2.2))
+    key = (name, count, stride, voxel, max_depth)
+
+    with _LOCK:
+        hit = _RECON_CACHE.get(key)
+    if hit is not None:
+        return hit
+
+    seq = get_seq(name)
+    t0 = time.perf_counter()
+    res = recon_mod.reconstruct(seq, count=count, stride=stride, voxel=voxel, max_depth=max_depth)
+    pts, cols = recon_mod.subsample(res.points, res.colors, max_n=80000)
+
+    c = pts.mean(axis=0)
+    r = float(np.percentile(np.linalg.norm(pts - c, axis=1), 90)) or 1.0
+    norm = ((pts - c) / r).astype(np.float32)
+
+    # 同视角对照图: 重建点云从第 0 帧的视角渲染, 与原图并排
+    K = rgbd.K_FR1
+    base = rgbd.render_points(res.points, res.colors, K, np.eye(3), np.zeros(3), size=(640, 480), radius=1)
+    comp = viz.stack_h([viz._banner(res.frames[0]["img"], "原始帧", size=18),
+                        viz._banner(base, "重建点云(同视角渲染)", size=18)], gap=6)
+    comp = resize_max(comp, 1100)
+
+    out = {
+        "xyz": base64.b64encode(norm.tobytes()).decode(),
+        "rgb": base64.b64encode(np.ascontiguousarray(cols).tobytes()).decode(),
+        "n": int(len(norm)),
+        "radius_m": round(r, 3),
+        "center": [round(float(v), 3) for v in c],
+        "identity": encode_jpg(comp, 82),
+        "stats": {**res.stats,
+                  "seq": name,
+                  "elapsed_s": round(time.perf_counter() - t0, 1)},
+    }
+    with _LOCK:
+        _RECON_CACHE[key] = out
+        if len(_RECON_CACHE) > 4:
+            for k in list(_RECON_CACHE)[:2]:
+                _RECON_CACHE.pop(k, None)
+    return out
+
+
+def recon_sequences() -> list[dict]:
+    """列出有深度数据的序列(只有这些能重建)。"""
+    out = []
+    if DATA.exists():
+        for d in sorted(DATA.iterdir()):
+            if not (d / "rgb").is_dir():
+                continue
+            dep = d / "depth.txt"
+            if not dep.exists():
+                continue
+            n_rgb = len(list((d / "rgb").glob("*.png")))
+            n_dep = len(list((d / "depth").glob("*.png"))) if (d / "depth").is_dir() else 0
+            out.append({"name": d.name, "frames": min(n_rgb, n_dep), "depth": n_dep})
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # HTTP
 # --------------------------------------------------------------------------- #
@@ -292,6 +360,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(STATIC / u.path[len("/static/"):])
             if u.path == "/api/sequences":
                 return self._json({"sequences": self._sequences()})
+            if u.path == "/api/recon/sequences":
+                return self._json({"sequences": recon_sequences()})
             if u.path == "/api/frame":
                 seq = get_seq(q.get("seq", ["fr1_desk"])[0])
                 idx = max(0, min(int(q.get("idx", ["0"])[0]), len(seq) - 1))
@@ -323,6 +393,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = payload.get("params", {})
                 ref = build_ref(payload, p)
                 return self._json(do_camera(frame, ref, p))
+            if u.path == "/api/recon":
+                return self._json(do_recon(payload))
             return self._send(404, b"not found", "text/plain; charset=utf-8")
         except Exception as e:
             traceback.print_exc()

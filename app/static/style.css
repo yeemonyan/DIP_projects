@@ -103,6 +103,22 @@ output{color:var(--accent);font-family:Consolas,monospace;font-size:12px}
 .cam-side{display:flex;flex-direction:column;gap:12px}
 .small-text{font-size:11px;line-height:1.5;margin-top:8px}
 
+/* 三维重建 */
+.recon-grid{display:grid;grid-template-columns:1fr 320px;gap:14px}
+@media (max-width:980px){.recon-grid{grid-template-columns:1fr}}
+.recon-holder{background:#0b0e12;border-radius:10px;overflow:hidden}
+.recon-holder canvas{width:100%;height:auto;display:block;cursor:grab;touch-action:none}
+.recon-holder canvas:active{cursor:grabbing}
+.field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--dim);margin-bottom:12px}
+.field select{
+  background:var(--panel2);color:var(--fg);border:1px solid var(--line);
+  border-radius:8px;padding:7px 10px;font-size:13px;
+}
+.field input[type=range]{accent-color:var(--accent)}
+.field output{color:var(--accent);font-family:Consolas,monospace}
+.chk{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);margin-top:10px}
+.chk input{accent-color:var(--accent)}
+
 /* 弹窗 */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;
   justify-content:center;z-index:50;backdrop-filter:blur(2px)}
