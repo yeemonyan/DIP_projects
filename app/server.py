@@ -283,7 +283,7 @@ def do_recon(payload: dict) -> dict:
     seq = get_seq(name)
     t0 = time.perf_counter()
     res = recon_mod.reconstruct(seq, count=count, stride=stride, voxel=voxel, max_depth=max_depth)
-    pts, cols = recon_mod.subsample(res.points, res.colors, max_n=400000)
+    pts, cols = recon_mod.subsample(res.points, res.colors, max_n=180000)
 
     c = pts.mean(axis=0)
     r = float(np.percentile(np.linalg.norm(pts - c, axis=1), 90)) or 1.0
