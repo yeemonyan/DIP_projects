@@ -1,4 +1,4 @@
-/* 前端逻辑: 图片配准 + 实时摄像头 */
+﻿/* 前端逻辑: 图片配准 + 实时摄像头 */
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -401,7 +401,21 @@ $("#camSnap").onclick = async () => {
 /* ---------------- 三维重建 ---------------- */
 const canvas = $("#cloudCanvas");
 const cctx = canvas.getContext("2d");
-const view = { yaw: 0.55, pitch: 0.16, zoom: 1.05, dragging: false, spin: true, cloud: null, last: null };
+const view = { yaw: 0.55, pitch: 0.16, zoom: 1.05, dragging: false, spin: true, cloud: null, last: null, pointSize: 2, shade: true };
+
+/* 点云"面片"刷: radius 决定每个点铺开多大, 相邻面片重叠就能把缝隙填上 */
+const _splatCache = {};
+function splatOffsets(r) {
+  if (_splatCache[r]) return _splatCache[r];
+  const out = [];
+  const lim = r * r + r * 0.9;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy <= lim) out.push(dx, dy);
+    }
+  }
+  return (_splatCache[r] = out);
+}
 let imgData = null, zbuf = null, dirty = false;
 
 (function initBuffers() {
@@ -429,6 +443,7 @@ function drawCloud() {
   const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
   const f = 1.15 * Math.min(W, H) * view.zoom;
   const cx = W / 2, cyy = H / 2, n = cl.n, X = cl.xyz, C = cl.rgb;
+  const offs = splatOffsets(view.pointSize);
 
   for (let i = 0; i < n; i++) {
     const x0 = X[3 * i], y0 = X[3 * i + 1], z0 = X[3 * i + 2];
@@ -440,21 +455,42 @@ function drawCloud() {
     if (zc <= 0.05) continue;
     const u = (cx + f * x1 / zc) | 0;
     const v = (cyy - f * y1 / zc) | 0;
-    if (u < 0 || u >= W || v < 0 || v >= H) continue;
+    if (u < -8 || u >= W + 8 || v < -8 || v >= H + 8) continue;
     const cr = C[3 * i], cg = C[3 * i + 1], cb = C[3 * i + 2];
-    // 2x2 点刷, 让 8 万点在 900x620 上不至于太稀
-    for (let dy = 0; dy < 2; dy++) {
-      const vv = v + dy;
-      if (vv >= H) break;
-      for (let dx = 0; dx < 2; dx++) {
-        const uu = u + dx;
-        if (uu >= W) break;
-        const idx = vv * W + uu;
-        if (zc < zbuf[idx]) {
-          zbuf[idx] = zc;
-          const o = idx * 4;
-          d[o] = cr; d[o + 1] = cg; d[o + 2] = cb;
-        }
+    // 圆形面片刷: 每个点按给定半径铺开, 相邻面片重叠即可消除"缝隙"
+    for (let k = 0; k < offs.length; k += 2) {
+      const uu = u + offs[k], vv = v + offs[k + 1];
+      if (uu < 0 || uu >= W || vv < 0 || vv >= H) continue;
+      const idx = vv * W + uu;
+      if (zc < zbuf[idx]) {
+        zbuf[idx] = zc;
+        const o = idx * 4;
+        d[o] = cr; d[o + 1] = cg; d[o + 2] = cb;
+      }
+    }
+  }
+
+  // 基于深度梯度的简易光照: 由 z-buffer 求局部法线, 与固定光源做漫反射,
+  // 让拼接的面片读起来像一个有起伏的实体, 而不是一堆色块。
+  if (view.shade) {
+    const lx = -0.42, ly = -0.52, lz = 0.74;
+    const K = 90 / Math.max(1, view.zoom);
+    for (let y = 1; y < H - 1; y++) {
+      const row = y * W;
+      for (let x = 1; x < W - 1; x++) {
+        const i = row + x;
+        const z = zbuf[i];
+        if (z >= 1e8) continue;
+        const zx = zbuf[i + 1], zy = zbuf[i + W];
+        if (zx >= 1e8 || zy >= 1e8) continue;
+        let nx = (zx - z) * K, ny = (zy - z) * K;
+        const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+        const diff = Math.max(0, (nx * lx + ny * ly + lz) * inv);
+        const k = 0.55 + 0.65 * diff;
+        const o = i * 4;
+        d[o] = Math.min(255, d[o] * k);
+        d[o + 1] = Math.min(255, d[o + 1] * k);
+        d[o + 2] = Math.min(255, d[o + 2] * k);
       }
     }
   }
@@ -499,6 +535,11 @@ canvas.addEventListener("wheel", (e) => {
 $("#reconSpin").onchange = (e) => { view.spin = e.target.checked; };
 $("#reconCount").oninput = (e) => ($("#reconCountOut").textContent = e.target.value);
 $("#reconDepth").oninput = (e) => ($("#reconDepthOut").textContent = parseFloat(e.target.value).toFixed(1));
+$("#pointSize").oninput = (e) => {
+  view.pointSize = parseInt(e.target.value, 10);
+  $("#pointSizeOut").textContent = e.target.value;
+  dirty = true;
+};
 
 $("#reconRun").onclick = async () => {
   const seq = $("#reconSeq").value;
@@ -577,6 +618,12 @@ async function loadReconSeqs() {
     if (q.get("tab") === "recon") switchTab("recon");
     await loadReconSeqs();
     if (q.get("autorecon")) { switchTab("recon"); $("#reconRun").click(); }
+    if (q.get("ps")) {
+      view.pointSize = parseInt(q.get("ps"), 10) || 2;
+      $("#pointSize").value = view.pointSize;
+      $("#pointSizeOut").textContent = view.pointSize;
+      dirty = true;
+    }
     if (q.get("camsim")) {
       switchTab("cam");
       $("#camSim").checked = true;
