@@ -1,4 +1,4 @@
-"""Web 演示服务: 特征点检测 / 匹配 / RANSAC / 单应配准。
+﻿"""Web 演示服务: 特征点检测 / 匹配 / RANSAC / 单应配准。
 
 只依赖标准库 + OpenCV, 不引入 FastAPI, 好处是零额外安装、拷到哪台机器都能跑。
 
@@ -283,7 +283,7 @@ def do_recon(payload: dict) -> dict:
     seq = get_seq(name)
     t0 = time.perf_counter()
     res = recon_mod.reconstruct(seq, count=count, stride=stride, voxel=voxel, max_depth=max_depth)
-    pts, cols = recon_mod.subsample(res.points, res.colors, max_n=180000)
+    pts, cols = recon_mod.subsample(res.points, res.colors, max_n=400000)
 
     c = pts.mean(axis=0)
     r = float(np.percentile(np.linalg.norm(pts - c, axis=1), 90)) or 1.0
