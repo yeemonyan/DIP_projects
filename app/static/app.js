@@ -108,7 +108,7 @@ function clearSlot(slot) {
 /* ---------------- 标签页 ---------------- */
 function switchTab(name) {
   $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  $$(".tabpane").forEach((p) => (p.hidden = p.id !== "tab-" + name));
+  $$(".pane").forEach((p) => (p.hidden = p.id !== "tab-" + name));
 }
 
 $$(".tab").forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
@@ -146,7 +146,7 @@ Object.entries(SLOTS).forEach(([slot, cfg]) => {
     try {
       const { data, w, h } = await fileToDataURL(f);
       showSlot(slot, data, `${w}×${h}`);
-      setStatus(`已载入 ${f.name}`);
+      setStatus("");
     } catch (err) { setStatus(err.message, "err"); }
   });
 });
@@ -195,7 +195,7 @@ async function loadThumbs() {
         showSlot(browseTarget, data, `${seq} #${idx} · ${w}×${h}`);
       }
       $("#modal").hidden = true;
-      setStatus(`已选择 ${seq} #${idx}`);
+      setStatus("");
     };
   });
 }
@@ -422,7 +422,7 @@ function drawCloud() {
   if (!cl) return;
   const W = canvas.width, H = canvas.height;
   const d = imgData.data;
-  for (let i = 0; i < d.length; i += 4) { d[i] = 13; d[i + 1] = 16; d[i + 2] = 21; d[i + 3] = 255; }
+  for (let i = 0; i < d.length; i += 4) { d[i] = 243; d[i + 1] = 244; d[i + 2] = 247; d[i + 3] = 255; }
   zbuf.fill(1e9);
 
   const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
@@ -535,7 +535,7 @@ $("#reconRun").onclick = async () => {
       ["相邻帧位移", s.step_cm_median + "cm"],
       ["耗时", s.elapsed_s < 0.3 ? "缓存" : s.elapsed_s + "s"],
     ]);
-    setStatus(`重建完成 · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    setStatus(s.elapsed_s < 0.3 ? "重建完成" : `重建完成 · ${s.elapsed_s}s`);
   } catch (e) {
     setStatus("重建失败: " + e.message, "err");
     $("#reconInfo").textContent = "拖拽旋转 · 滚轮缩放";
@@ -569,7 +569,7 @@ async function loadReconSeqs() {
     ]);
     showSlot("a", A.data, `${s.name} #0`);
     showSlot("b", B.data, `${s.name} #10`);
-    setStatus("已载入示例图像对");
+    setStatus("");
 
     // 调试入口: ?autorun 自动跑一次, ?tab=cam 直接打开摄像头页
     const q = new URLSearchParams(location.search);

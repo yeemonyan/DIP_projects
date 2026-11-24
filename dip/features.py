@@ -114,6 +114,8 @@ def detect_orb(gray: np.ndarray, nfeatures: int = 2000, scale: float = 1.2, leve
 
 
 def detect_akaze(gray: np.ndarray) -> DetectResult:
+    if not hasattr(cv2, "AKAZE_create"):
+        raise RuntimeError("当前 OpenCV 不含 AKAZE, 需要 opencv-contrib-python")
     det = cv2.AKAZE_create()
     kps, desc = det.detectAndCompute(gray, None)
     pts = np.array([kp.pt for kp in kps], dtype=np.float32) if kps else np.zeros((0, 2), np.float32)

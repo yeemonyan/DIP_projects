@@ -46,11 +46,15 @@ def put_text(img: np.ndarray, text: str, org: tuple[int, int], size: int = 18, c
     return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
 
 
-def _banner(img: np.ndarray, text: str, size: int = 20) -> np.ndarray:
+def _banner(img: np.ndarray, text: str, size: int = 20, light: bool = True) -> np.ndarray:
+    """在图片上方加一条说明条。light=True 时用白底深字, 与浅色界面一致。"""
     h, w = img.shape[:2]
     bar = np.zeros((size + 14, w, 3), np.uint8)
-    bar[:] = (32, 32, 32)
-    bar = put_text(bar, text, (8, 6), size=size)
+    bar[:] = (255, 255, 255) if light else (32, 32, 32)
+    color = (60, 66, 78) if light else (0, 220, 120)
+    bar = put_text(bar, text, (8, 6), size=size, color=color)
+    if light:  # 与图片之间加一条细分割线
+        bar[-1, :, :] = (228, 231, 236)
     return np.vstack([bar, img])
 
 

@@ -208,21 +208,13 @@ def do_camera(frame: np.ndarray, ref: dict, p: dict) -> dict:
         vis = viz.draw_quad(vis, register.warp_corners(H3, a.shape[:2]), color=(0, 255, 255))
 
     vis = viz.draw_keypoints(vis, rb.points, rb.response, radius=2, max_pts=300)
-    vis = viz._banner(
-        vis,
-        f"{'已锁定' if est.ok else '未识别'}  内点 {est.n_inliers}/{len(ms)}  "
-        f"内点率 {est.inlier_ratio*100:.0f}%  {((time.perf_counter()-t0)*1e3):.0f}ms",
-        size=18,
-    )
+    # 状态与指标由界面上的指标条展示, 画面里不再重复写文字
     # 对应关系可视化: 左参考图 / 右实时帧, 绿=内点 红=外点。
     # 这张图比主画面贵得多, 由前端控制刷新频率(隔几帧一次)。
     matches_img = ""
     if p.get("want_matches", True):
         pair_vis = viz.match_canvas(a, b, ms.src_pts, ms.dst_pts, est.mask,
                                     max_lines=60, width_each=460)
-        pair_vis = viz._banner(pair_vis,
-                               f"参考图 ↔ 实时画面  匹配 {len(ms)} 对  内点 {est.n_inliers}  "
-                               f"({est.inlier_ratio*100:.0f}%)", size=17)
         matches_img = encode_jpg(pair_vis, 76)
     return {
         "image": encode_jpg(vis, 82),

@@ -3,203 +3,196 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>特征点检测与匹配 · 图像配准</title>
+<title>图像配准与三维重建</title>
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-<header>
-  <div class="brand">
-    <span class="dot"></span>
-    <span>特征点检测与匹配 · 单应配准</span>
-    <small>TUM RGB-D</small>
-  </div>
-  <nav>
-    <button class="tab active" data-tab="pair">图片配准</button>
-    <button class="tab" data-tab="cam">实时摄像头</button>
+<header class="topbar">
+  <div class="brand"><span class="mark"></span>图像配准与三维重建</div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="pair">图像配准</button>
+    <button class="tab" data-tab="cam">实时匹配</button>
     <button class="tab" data-tab="recon">三维重建</button>
   </nav>
-  <div id="status" class="status">就绪</div>
+  <div id="status" class="status"></div>
 </header>
 
 <main>
-  <!-- ===================== 图片配准 ===================== -->
-  <section id="tab-pair" class="tabpane">
-    <div class="sources">
-      <div class="card slot" id="slotA" data-slot="a">
-        <div class="card-head"><b>A · 参考图</b><span class="dim" id="infoA">未选择</span></div>
-        <div class="preview" id="prevA"><span class="hint">拖入图片 / 点击选择</span></div>
-        <div class="row">
+  <!-- ===================== 图像配准 ===================== -->
+  <section id="tab-pair" class="pane">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><span class="label">参考图</span><span class="meta" id="infoA"></span></div>
+        <div class="preview" id="prevA"><span class="hint">点击或拖入图片</span></div>
+        <div class="btn-row">
           <button class="btn" data-upload="a">上传</button>
           <button class="btn ghost" data-browse="a">数据集</button>
         </div>
       </div>
-      <div class="card slot" id="slotB" data-slot="b">
-        <div class="card-head"><b>B · 待配准图</b><span class="dim" id="infoB">未选择</span></div>
-        <div class="preview" id="prevB"><span class="hint">拖入图片 / 点击选择</span></div>
-        <div class="row">
+      <div class="card">
+        <div class="card-head"><span class="label">待配准图</span><span class="meta" id="infoB"></span></div>
+        <div class="preview" id="prevB"><span class="hint">点击或拖入图片</span></div>
+        <div class="btn-row">
           <button class="btn" data-upload="b">上传</button>
           <button class="btn ghost" data-browse="b">数据集</button>
         </div>
       </div>
     </div>
 
-    <div class="card controls">
-      <label>检测器
+    <div class="card toolbar">
+      <div class="field">
+        <label for="detector">检测器</label>
         <select id="detector">
           <option value="sift">SIFT</option>
           <option value="orb">ORB</option>
           <option value="akaze">AKAZE</option>
-          <option value="harris">Harris(自实现)</option>
+          <option value="harris">Harris</option>
         </select>
-      </label>
-      <label>几何模型
+      </div>
+      <div class="field">
+        <label for="model">几何模型</label>
         <select id="model">
           <option value="homography">单应</option>
           <option value="affine">仿射</option>
         </select>
-      </label>
-      <label>比值阈值 <output id="ratioOut">0.75</output>
+      </div>
+      <div class="field slider">
+        <label for="ratio">比值阈值 <output id="ratioOut">0.75</output></label>
         <input type="range" id="ratio" min="0.5" max="0.9" step="0.05" value="0.75" />
-      </label>
-      <label>RANSAC 阈值 <output id="threshOut">3.0</output> px
+      </div>
+      <div class="field slider">
+        <label for="thresh">RANSAC 阈值 <output id="threshOut">3.00</output></label>
         <input type="range" id="thresh" min="1" max="10" step="0.5" value="3" />
-      </label>
-      <label>处理宽度
+      </div>
+      <div class="field">
+        <label for="maxwidth">宽度</label>
         <select id="maxwidth">
           <option value="480">480</option>
           <option value="640" selected>640</option>
           <option value="800">800</option>
         </select>
-      </label>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="exportPanel">导出报告图</button>
       <button class="btn primary" id="runPair">开始配准</button>
     </div>
 
-    <div class="stats" id="statsPair"><span class="dim">尚未运行</span></div>
+    <div class="stats" id="statsPair"></div>
 
-    <div class="results">
+    <div class="grid-2 results">
       <figure class="card">
-        <div class="fig-head">特征点检测(左 A / 右 B) <span class="dim" id="capKp"></span></div>
+        <div class="card-head"><span class="label">特征点</span><span class="meta" id="capKp"></span></div>
         <div class="kp-row">
-          <img id="outKpA" alt="A 关键点" />
-          <img id="outKpB" alt="B 关键点" />
+          <img id="outKpA" alt="" />
+          <img id="outKpB" alt="" />
         </div>
       </figure>
       <figure class="card">
-        <div class="fig-head">初始匹配 <span class="dim" id="capMatch"></span></div>
-        <img id="outMatch" alt="匹配" />
+        <div class="card-head"><span class="label">初始匹配</span><span class="meta" id="capMatch"></span></div>
+        <img id="outMatch" alt="" />
       </figure>
       <figure class="card">
-        <div class="fig-head">RANSAC 剔误(绿=内点 红=外点) <span class="dim" id="capRansac"></span></div>
-        <img id="outRansac" alt="剔误" />
+        <div class="card-head"><span class="label">RANSAC 剔误</span><span class="meta" id="capRansac"></span></div>
+        <img id="outRansac" alt="" />
       </figure>
       <figure class="card">
-        <div class="fig-head">配准结果(棋盘格 / 半透明) <span class="dim" id="capReg"></span></div>
-        <img id="outReg" alt="配准" />
+        <div class="card-head"><span class="label">配准结果</span><span class="meta" id="capReg"></span></div>
+        <img id="outReg" alt="" />
       </figure>
       <figure class="card wide">
-        <div class="fig-head">剔误前后对比 <span class="dim" id="capBA"></span></div>
-        <img id="outBA" alt="前后对比" />
+        <div class="card-head"><span class="label">剔误前后对比</span><span class="meta" id="capBA"></span></div>
+        <img id="outBA" alt="" />
       </figure>
-    </div>
-    <div class="row foot">
-      <span class="dim small-text" id="pairHint">提示：默认载入相邻帧（最容易）；想看明显的剔误效果，用「数据集」把 B 换成 #30–#60 的帧。</span>
-      <button class="btn ghost" id="exportPanel">导出报告图</button>
     </div>
   </section>
 
-  <!-- ===================== 实时摄像头 ===================== -->
-  <section id="tab-cam" class="tabpane" hidden>
-    <div class="card intro">
-      <b>这个页面在做什么：</b>把一张<strong>参考图</strong>当作"地图"，摄像头每采集一帧就和它做特征匹配，
-      解出当前画面相对参考图的透视变换，再把参考图按这个变换<strong>叠回实时画面</strong>（AR 对齐）。
-      用途是"用一张图定位你现在看的是它的哪一块"。下方同时给出逐点对应关系，可以直观看到匹配是否可信。
-    </div>
-    <div class="cam-grid">
-      <div class="card cam-stage">
-        <div class="card-head"><b>实时画面</b><span class="dim" id="camInfo">未启动</span></div>
+  <!-- ===================== 实时匹配 ===================== -->
+  <section id="tab-cam" class="pane" hidden>
+    <div class="cam-layout">
+      <div class="card stage">
+        <div class="card-head"><span class="label">实时画面</span><span class="meta" id="camInfo"></span></div>
         <div class="cam-holder">
           <video id="video" autoplay muted playsinline></video>
-          <img id="camOut" alt="实时结果" />
+          <img id="camOut" alt="" />
         </div>
       </div>
-      <aside class="cam-side">
+      <aside class="side">
         <div class="card">
-          <div class="card-head"><b>参考图</b></div>
-          <div class="preview small" id="prevRef"><span class="hint">从数据集或上传</span></div>
-          <div class="row">
+          <div class="card-head"><span class="label">参考图</span></div>
+          <div class="preview small" id="prevRef"><span class="hint">选择参考图</span></div>
+          <div class="btn-row">
             <button class="btn ghost" data-browse="ref">数据集</button>
             <button class="btn" data-upload="ref">上传</button>
           </div>
         </div>
         <div class="card">
-          <div class="row">
-            <button class="btn primary" id="camToggle">启动摄像头</button>
+          <div class="btn-row">
+            <button class="btn primary" id="camToggle">启动</button>
             <button class="btn ghost" id="camSnap" disabled>抓拍</button>
           </div>
-          <label class="chk"><input type="checkbox" id="camSim" /> 用数据集模拟摄像头（无需硬件）</label>
-          <div class="dim small-text" id="camHint">摄像头需要允许权限; 若浏览器不支持, 先抓拍一张再调参。</div>
+          <label class="chk"><input type="checkbox" id="camSim" /> 模拟输入</label>
         </div>
         <div class="card">
-          <div class="stats vertical" id="statsCam"><span class="dim">—</span></div>
+          <div class="stats vertical" id="statsCam"></div>
         </div>
       </aside>
     </div>
     <figure class="card">
-      <div class="fig-head">逐点对应关系（左 = 参考图，右 = 实时画面；绿线 = RANSAC 内点，红块 = 外点）
-        <span class="dim" id="capCamMatch"></span></div>
-      <img id="camMatch" alt="实时匹配" />
+      <div class="card-head"><span class="label">对应关系</span><span class="meta" id="capCamMatch"></span></div>
+      <img id="camMatch" alt="" />
     </figure>
   </section>
 
   <!-- ===================== 三维重建 ===================== -->
-  <section id="tab-recon" class="tabpane" hidden>
-    <div class="recon-grid">
-      <div class="card cam-stage">
-        <div class="card-head"><b>点云视图</b><span class="dim" id="reconInfo">拖拽旋转 · 滚轮缩放</span></div>
+  <section id="tab-recon" class="pane" hidden>
+    <div class="recon-layout">
+      <div class="card stage">
+        <div class="card-head"><span class="label">点云</span><span class="meta" id="reconInfo">拖拽旋转 · 滚轮缩放</span></div>
         <div class="recon-holder">
           <canvas id="cloudCanvas" width="900" height="620"></canvas>
         </div>
       </div>
-      <aside class="cam-side">
+      <aside class="side">
         <div class="card">
-          <div class="card-head"><b>重建参数</b></div>
-          <label class="field">序列
+          <div class="card-head"><span class="label">参数</span></div>
+          <div class="field">
+            <label for="reconSeq">序列</label>
             <select id="reconSeq"></select>
-          </label>
-          <label class="field">帧数 <output id="reconCountOut">50</output>
+          </div>
+          <div class="field slider">
+            <label for="reconCount">帧数 <output id="reconCountOut">50</output></label>
             <input type="range" id="reconCount" min="15" max="100" step="5" value="50" />
-          </label>
-          <label class="field">深度截断 <output id="reconDepthOut">3.0</output> m
+          </div>
+          <div class="field slider">
+            <label for="reconDepth">深度截断 <output id="reconDepthOut">3.0</output></label>
             <input type="range" id="reconDepth" min="1.2" max="6" step="0.2" value="3.0" />
-          </label>
-          <div class="row">
+          </div>
+          <div class="btn-row">
             <button class="btn primary" id="reconRun">开始重建</button>
           </div>
           <label class="chk"><input type="checkbox" id="reconSpin" checked /> 自动旋转</label>
-          <div class="dim small-text">深度图来自 TUM RGB-D 的 Kinect 采集；重建约需 3–6 秒。</div>
         </div>
         <div class="card">
-          <div class="stats vertical" id="reconStats"><span class="dim">尚未重建</span></div>
+          <div class="stats vertical" id="reconStats"></div>
         </div>
       </aside>
     </div>
     <figure class="card">
-      <div class="fig-head">同视角校验：原始帧 vs 重建点云按同一相机参数渲染 <span class="dim" id="capIdentity"></span></div>
-      <img id="reconIdentity" alt="校验" />
+      <div class="card-head"><span class="label">同视角校验</span><span class="meta" id="capIdentity"></span></div>
+      <img id="reconIdentity" alt="" />
     </figure>
   </section>
 </main>
 
-<!-- 数据集选择器 -->
 <div class="modal" id="modal" hidden>
   <div class="modal-box">
-    <div class="modal-head">
-      <b>选择数据集图像</b>
-      <button class="btn ghost" id="modalClose">关闭</button>
+    <div class="card-head">
+      <span class="label">选择图像</span>
+      <button class="btn ghost small" id="modalClose">关闭</button>
     </div>
-    <div class="row">
+    <div class="btn-row">
       <select id="dsSeq"></select>
-      <span class="dim" id="dsInfo"></span>
+      <span class="meta" id="dsInfo"></span>
     </div>
     <div class="thumbs" id="dsThumbs"></div>
   </div>
