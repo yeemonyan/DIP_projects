@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -13,6 +13,7 @@
     <button class="tab active" data-tab="pair">图像配准</button>
     <button class="tab" data-tab="cam">实时匹配</button>
     <button class="tab" data-tab="recon">三维重建</button>
+    <button class="tab" data-tab="mesh">模型</button>
   </nav>
   <div id="status" class="status"></div>
 </header>
@@ -186,6 +187,32 @@
       <img id="reconIdentity" alt="" />
     </figure>
   </section>
+  <!-- ===================== 模型（COLMAP 稠密结果） ===================== -->
+  <section id="tab-mesh" class="pane" hidden>
+    <div class="recon-layout">
+      <div class="card stage">
+        <div class="card-head"><span class="label">模型</span><span class="meta" id="meshInfo">拖拽旋转 · 滚轮缩放</span></div>
+        <div class="recon-holder"><div id="meshView"></div></div>
+      </div>
+      <aside class="side">
+        <div class="card">
+          <div class="card-head"><span class="label">文件</span></div>
+          <div class="field">
+            <label for="meshSelect">data/meshes 下的 PLY</label>
+            <select id="meshSelect"></select>
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="meshLoad">加载</button>
+            <button class="btn ghost" id="meshRefresh">刷新</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="meshSpin" checked /> 自动旋转</label>
+        </div>
+        <div class="card">
+          <div class="stats vertical" id="meshStats"></div>
+        </div>
+      </aside>
+    </div>
+  </section>
 </main>
 
 <div class="modal" id="modal" hidden>
@@ -203,6 +230,7 @@
 </div>
 
 <input type="file" id="fileInput" accept="image/*" hidden />
+<script src="/static/vendor/three.min.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

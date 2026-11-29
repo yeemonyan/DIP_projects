@@ -1,4 +1,4 @@
-﻿"""Web 演示服务: 特征点检测 / 匹配 / RANSAC / 单应配准。
+"""Web 演示服务: 特征点检测 / 匹配 / RANSAC / 单应配准。
 
 只依赖标准库 + OpenCV, 不引入 FastAPI, 好处是零额外安装、拷到哪台机器都能跑。
 
@@ -319,6 +319,59 @@ def do_recon(payload: dict) -> dict:
     return out
 
 
+MESH_DIR = ROOT / "data" / "meshes"
+_MESH_CACHE: dict[tuple, dict] = {}
+
+
+def list_meshes() -> list[dict]:
+    """列出 data/meshes 下的 PLY 文件。"""
+    out = []
+    if MESH_DIR.exists():
+        for p in sorted(MESH_DIR.glob("*.ply")):
+            st = p.stat()
+            out.append({"name": p.name, "size_mb": round(st.st_size / 1e6, 1),
+                        "mtime": int(st.st_mtime)})
+    return out
+
+
+def mesh_payload(name: str) -> dict:
+    """读取 PLY 并打包给浏览器（居中 + 归一化）。"""
+    from dip import plyio
+
+    path = (MESH_DIR / name).resolve()
+    if not path.is_file() or MESH_DIR.resolve() not in path.parents:
+        raise ValueError("文件不存在")
+    key = (name, int(path.stat().st_mtime), path.stat().st_size)
+    with _LOCK:
+        hit = _MESH_CACHE.get(key)
+    if hit is not None:
+        return hit
+
+    d = plyio.read_ply(path)
+    V = d["vertices"]
+    c = V.mean(axis=0)
+    r = float(np.percentile(np.linalg.norm(V - c, axis=1), 90)) or 1.0
+    Vn = ((V - c) / r).astype(np.float32)
+
+    out = {
+        "name": name,
+        "n_vertices": int(len(Vn)),
+        "n_faces": int(len(d["faces"])) if d["faces"] is not None else 0,
+        "positions": base64.b64encode(Vn.tobytes()).decode(),
+        "colors": base64.b64encode(d["colors"].tobytes()).decode() if d["colors"] is not None else "",
+        "normals": base64.b64encode(d["normals"].tobytes()).decode() if d["normals"] is not None else "",
+        "indices": base64.b64encode(d["faces"].astype(np.uint32).tobytes()).decode() if d["faces"] is not None else "",
+        "radius_m": round(r, 3),
+        "size_mb": round(path.stat().st_size / 1e6, 1),
+    }
+    with _LOCK:
+        _MESH_CACHE[key] = out
+        if len(_MESH_CACHE) > 4:
+            for k in list(_MESH_CACHE)[:2]:
+                _MESH_CACHE.pop(k, None)
+    return out
+
+
 def recon_sequences() -> list[dict]:
     """列出有深度数据的序列(只有这些能重建)。"""
     out = []
@@ -377,6 +430,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"sequences": self._sequences()})
             if u.path == "/api/recon/sequences":
                 return self._json({"sequences": recon_sequences()})
+            if u.path == "/api/meshes":
+                return self._json({"meshes": list_meshes()})
+            if u.path == "/api/mesh":
+                name = q.get("name", [""])[0]
+                if not name:
+                    return self._json({"error": "缺少 name"}, 400)
+                return self._json(mesh_payload(name))
             if u.path == "/api/frame":
                 seq = get_seq(q.get("seq", ["fr1_desk"])[0])
                 idx = max(0, min(int(q.get("idx", ["0"])[0]), len(seq) - 1))

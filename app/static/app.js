@@ -109,6 +109,7 @@ function clearSlot(slot) {
 function switchTab(name) {
   $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".pane").forEach((p) => (p.hidden = p.id !== "tab-" + name));
+  if (name === "mesh") initMeshViewer();
 }
 
 $$(".tab").forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
@@ -597,6 +598,158 @@ async function loadReconSeqs() {
   } catch (e) { /* 忽略 */ }
 }
 
+/* ---------------- 模型（three.js 渲染 PLY） ---------------- */
+const mv = { renderer: null, scene: null, camera: null, obj: null,
+             theta: 0.72, phi: 1.05, radius: 2.8, dirty: true, dragging: false, spin: true, last: null };
+
+function b64ToTyped(b64, Ctor) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Ctor(bytes.buffer, 0, bytes.length / Ctor.BYTES_PER_ELEMENT);
+}
+
+function initMeshViewer() {
+  const host = $("#meshView");
+  if (!host || mv.renderer || !window.THREE) return;
+  const W = Math.max(host.clientWidth || 720, 320);
+  const H = Math.round(W * 0.68);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(W, H);
+  renderer.setClearColor(0xf3f4f7, 1);
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, W / H, 0.01, 400);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x59616e, 2.1));
+  const d1 = new THREE.DirectionalLight(0xffffff, 2.2); d1.position.set(1.2, 2.0, 1.1); scene.add(d1);
+  const d2 = new THREE.DirectionalLight(0xffffff, 0.7); d2.position.set(-1.2, -0.8, -1.0); scene.add(d2);
+
+  mv.renderer = renderer; mv.scene = scene; mv.camera = camera;
+
+  const el = renderer.domElement;
+  el.addEventListener("pointerdown", (e) => {
+    mv.dragging = true; mv.last = { x: e.clientX, y: e.clientY };
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!mv.dragging || !mv.last) return;
+    const dx = e.clientX - mv.last.x, dy = e.clientY - mv.last.y;
+    mv.last = { x: e.clientX, y: e.clientY };
+    mv.theta -= dx * 0.008;
+    mv.phi = Math.max(0.08, Math.min(Math.PI - 0.08, mv.phi - dy * 0.006));
+    mv.dirty = true;
+  });
+  ["pointerup", "pointercancel"].forEach((ev) =>
+    window.addEventListener(ev, () => { mv.dragging = false; mv.last = null; }));
+  el.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    mv.radius = Math.max(0.6, Math.min(12, mv.radius * (e.deltaY > 0 ? 1.08 : 0.93)));
+    mv.dirty = true;
+  }, { passive: false });
+
+  window.addEventListener("resize", () => {
+    const w = Math.max(host.clientWidth || 720, 320);
+    renderer.setSize(w, Math.round(w * 0.68));
+    camera.aspect = w / Math.round(w * 0.68);
+    camera.updateProjectionMatrix();
+    mv.dirty = true;
+  });
+
+  loopMesh();
+}
+
+function loopMesh() {
+  if (mv.renderer) {
+    if (mv.spin && !mv.dragging) { mv.theta += 0.0035; mv.dirty = true; }
+    if (mv.dirty && mv.obj) {
+      const { camera } = mv;
+      camera.position.set(
+        mv.radius * Math.sin(mv.phi) * Math.sin(mv.theta),
+        mv.radius * Math.cos(mv.phi),
+        mv.radius * Math.sin(mv.phi) * Math.cos(mv.theta));
+      camera.lookAt(0, 0, 0);
+      mv.renderer.render(mv.scene, camera);
+      mv.dirty = false;
+    }
+  }
+  requestAnimationFrame(loopMesh);
+}
+
+function setMeshObject(d) {
+  if (mv.obj) { mv.scene.remove(mv.obj); mv.obj.geometry.dispose(); mv.obj.material.dispose(); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(b64ToTyped(d.positions, Float32Array), 3));
+  if (d.colors) g.setAttribute("color", new THREE.BufferAttribute(b64ToTyped(d.colors, Uint8Array), 3, true));
+  const hasNormals = !!d.normals;
+  if (hasNormals) g.setAttribute("normal", new THREE.BufferAttribute(b64ToTyped(d.normals, Float32Array), 3));
+
+  let obj;
+  if (d.indices) {
+    const idx = b64ToTyped(d.indices, Uint32Array);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    if (!hasNormals) g.computeVertexNormals();
+    obj = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+      vertexColors: !!d.colors, roughness: 0.92, metalness: 0.02, side: THREE.DoubleSide,
+    }));
+  } else {
+    obj = new THREE.Points(g, new THREE.PointsMaterial({
+      size: 0.009, vertexColors: !!d.colors, sizeAttenuation: true,
+    }));
+  }
+  mv.scene.add(obj);
+  mv.obj = obj;
+
+  // 视角自适应
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3()).length() || 2;
+  mv.radius = size * 1.12;
+  mv.dirty = true;
+  return { box, size };
+}
+
+async function loadMeshList() {
+  try {
+    const d = await (await fetch("/api/meshes")).json();
+    const list = d.meshes || [];
+    $("#meshSelect").innerHTML = list.length
+      ? list.map((m) => `<option value="${m.name}">${m.name}（${m.size_mb} MB）</option>`).join("")
+      : '<option value="">data/meshes 下没有 PLY</option>';
+    const want = new URLSearchParams(location.search).get("mesh");
+    if (want && list.some((m) => m.name === want)) $("#meshSelect").value = want;
+    return list;
+  } catch (e) { return []; }
+}
+
+async function loadMesh() {
+  const name = $("#meshSelect").value;
+  if (!name) { setStatus("没有可加载的模型", "err"); return; }
+  setStatus("加载中…", "busy");
+  initMeshViewer();
+  try {
+    const t0 = performance.now();
+    const d = await (await fetch(`/api/mesh?name=${encodeURIComponent(name)}`)).json();
+    if (d.error) throw new Error(d.error);
+    const { size } = setMeshObject(d);
+    $("#meshInfo").textContent = `${d.name} · ${d.n_faces ? "网格" : "点云"}`;
+    $("#meshStats").innerHTML = chips([
+      ["顶点", d.n_vertices.toLocaleString()],
+      ["面片", d.n_faces ? d.n_faces.toLocaleString() : "—"],
+      ["文件", d.size_mb + " MB"],
+      ["尺度", d.radius_m + " m"],
+      ["加载", ((performance.now() - t0) / 1000).toFixed(1) + "s"],
+    ]);
+    setStatus("已加载");
+  } catch (e) {
+    setStatus("加载失败: " + e.message, "err");
+  }
+}
+
+$("#meshLoad").onclick = loadMesh;
+$("#meshRefresh").onclick = loadMeshList;
+$("#meshSpin").onchange = (e) => { mv.spin = e.target.checked; };
+
 /* 启动时尝试载入一对默认图, 让页面打开就能跑 */
 (async function boot() {
   try {
@@ -617,6 +770,8 @@ async function loadReconSeqs() {
     if (q.get("tab") === "cam") switchTab("cam");
     if (q.get("tab") === "recon") switchTab("recon");
     await loadReconSeqs();
+    await loadMeshList();
+    if (q.get("mesh")) { switchTab("mesh"); loadMesh(); }
     if (q.get("autorecon")) { switchTab("recon"); $("#reconRun").click(); }
     if (q.get("ps")) {
       view.pointSize = parseInt(q.get("ps"), 10) || 2;
