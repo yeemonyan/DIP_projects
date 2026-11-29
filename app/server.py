@@ -349,6 +349,20 @@ def mesh_payload(name: str) -> dict:
 
     d = plyio.read_ply(path)
     V = d["vertices"]
+    C = d["colors"]
+    N = d["normals"]
+    F = d["faces"]
+
+    # 点云（无面片）常有少量离群点，会把包围盒撑大、导致显示极小。
+    # 用中位数做中心、90 分位距离做尺度，并剔掉 2.5 倍以外的点。
+    keep = np.ones(len(V), bool)
+    if F is None and len(V) > 100:
+        c0 = np.median(V, axis=0)
+        d0 = np.linalg.norm(V - c0, axis=1)
+        r0 = float(np.percentile(d0, 90)) or 1.0
+        keep = d0 <= 2.5 * r0
+        V, C, N = V[keep], (C[keep] if C is not None else None), (N[keep] if N is not None else None)
+
     c = V.mean(axis=0)
     r = float(np.percentile(np.linalg.norm(V - c, axis=1), 90)) or 1.0
     Vn = ((V - c) / r).astype(np.float32)
@@ -356,12 +370,13 @@ def mesh_payload(name: str) -> dict:
     out = {
         "name": name,
         "n_vertices": int(len(Vn)),
-        "n_faces": int(len(d["faces"])) if d["faces"] is not None else 0,
+        "n_faces": int(len(F)) if F is not None else 0,
         "positions": base64.b64encode(Vn.tobytes()).decode(),
-        "colors": base64.b64encode(d["colors"].tobytes()).decode() if d["colors"] is not None else "",
-        "normals": base64.b64encode(d["normals"].tobytes()).decode() if d["normals"] is not None else "",
-        "indices": base64.b64encode(d["faces"].astype(np.uint32).tobytes()).decode() if d["faces"] is not None else "",
+        "colors": base64.b64encode(C.tobytes()).decode() if C is not None else "",
+        "normals": base64.b64encode(N.tobytes()).decode() if N is not None else "",
+        "indices": base64.b64encode(F.astype(np.uint32).tobytes()).decode() if F is not None else "",
         "radius_m": round(r, 3),
+        "trimmed": int((~keep).sum()),
         "size_mb": round(path.stat().st_size / 1e6, 1),
     }
     with _LOCK:

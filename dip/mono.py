@@ -40,6 +40,78 @@ class SfMResult:
 # --------------------------------------------------------------------------- #
 # 视频 → 关键帧
 # --------------------------------------------------------------------------- #
+def select_keyframes(
+    video: str | Path,
+    out_dir: str | Path,
+    max_frames: int = 50,
+    sample_fps: float = 10.0,
+    min_sharp: float = 8.0,
+    max_width: int = 1280,
+) -> Frames:
+    """把视频切成若干时间窗，每窗取最清晰的一帧。
+
+    比"固定阈值筛模糊"稳：手持拍摄整体清晰度都偏低时，阈值法会一张不剩；
+    按窗口挑最清晰的，则无论画质如何都能均匀取到 N 帧。
+    """
+    video, out_dir = Path(video), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for p in out_dir.glob("*.jpg"):
+        p.unlink()
+
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise FileNotFoundError(f"打不开视频: {video}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    stride = max(1, int(round(fps / max(1.0, sample_fps))))
+
+    # 第一遍：只算清晰度
+    idx = 0
+    scored: list[tuple[int, float]] = []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if idx % stride == 0:
+            g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            scored.append((idx, float(cv2.Laplacian(g, cv2.CV_64F).var())))
+        idx += 1
+    cap.release()
+
+    if not scored:
+        raise RuntimeError("视频读不出帧")
+
+    # 切成 max_frames 个时间窗，每窗取最清晰的一帧
+    n = min(max_frames, len(scored))
+    picks: list[int] = []
+    for k in range(n):
+        lo = int(k * len(scored) / n)
+        hi = max(lo + 1, int((k + 1) * len(scored) / n))
+        window = scored[lo:hi]
+        best = max(window, key=lambda t: t[1])
+        if best[1] >= min_sharp:
+            picks.append(best[0])
+
+    # 第二遍：按帧号取出并保存
+    cap = cv2.VideoCapture(str(video))
+    kept: list[Path] = []
+    for i, target in enumerate(picks):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        if frame.shape[1] > max_width:
+            s = max_width / frame.shape[1]
+            frame = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        dst = out_dir / f"img_{i:03d}.jpg"
+        cv2.imwrite(str(dst), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        kept.append(dst)
+    cap.release()
+
+    dropped = len(scored) - len(picks)
+    return Frames(kept, len(kept), dropped, len(scored))
+
+
 def extract_frames(
     video: str | Path,
     out_dir: str | Path,

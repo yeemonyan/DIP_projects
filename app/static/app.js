@@ -1,4 +1,4 @@
-﻿/* 前端逻辑: 图片配准 + 实时摄像头 */
+/* 前端逻辑: 图片配准 + 实时摄像头 */
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
