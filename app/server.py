@@ -436,7 +436,10 @@ class Handler(BaseHTTPRequestHandler):
                 name = q.get("name", [""])[0]
                 if not name:
                     return self._json({"error": "缺少 name"}, 400)
-                return self._json(mesh_payload(name))
+                try:
+                    return self._json(mesh_payload(name))
+                except Exception as e:
+                    return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
             if u.path == "/api/frame":
                 seq = get_seq(q.get("seq", ["fr1_desk"])[0])
                 idx = max(0, min(int(q.get("idx", ["0"])[0]), len(seq) - 1))

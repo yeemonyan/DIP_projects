@@ -510,12 +510,13 @@ canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   view.dragging = true;
   view.last = { x: e.clientX, y: e.clientY };
-  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
   e.preventDefault();
 });
-canvas.addEventListener("pointermove", (e) => {
+/* 监听放在 window 上: 鼠标移出画布后仍能收到事件,
+   否则拖到画布边缘旋转就停了(表现为"转到一半卡住")。 */
+window.addEventListener("pointermove", (e) => {
   if (!view.dragging) return;
-  if (e.buttons === 0) { view.dragging = false; view.last = null; return; }  // 在画布外松开
+  if (e.buttons === 0) { view.dragging = false; view.last = null; return; }  // 已在别处松开
   if (!view.last) { view.last = { x: e.clientX, y: e.clientY }; return; }
   const dx = e.clientX - view.last.x, dy = e.clientY - view.last.y;
   view.last = { x: e.clientX, y: e.clientY };
@@ -523,8 +524,6 @@ canvas.addEventListener("pointermove", (e) => {
   view.pitch += dy * 0.006;   // 不设限, 可以翻到正面/背面
   dirty = true;
 });
-/* 只在 window 上收尾: 不能在 canvas 的 pointerleave 上停,
-   否则鼠标一移出画布就停止拖拽, 表现为"转到一半卡住"。 */
 ["pointerup", "pointercancel"].forEach((ev) =>
   window.addEventListener(ev, () => { view.dragging = false; view.last = null; }));
 canvas.addEventListener("wheel", (e) => {
@@ -630,15 +629,19 @@ function initMeshViewer() {
 
   const el = renderer.domElement;
   el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
     mv.dragging = true; mv.last = { x: e.clientX, y: e.clientY };
-    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
   });
-  el.addEventListener("pointermove", (e) => {
-    if (!mv.dragging || !mv.last) return;
+  /* 同样监听在 window 上, 鼠标移出画布也能继续转 */
+  window.addEventListener("pointermove", (e) => {
+    if (!mv.dragging) return;
+    if (e.buttons === 0) { mv.dragging = false; mv.last = null; return; }
+    if (!mv.last) { mv.last = { x: e.clientX, y: e.clientY }; return; }
     const dx = e.clientX - mv.last.x, dy = e.clientY - mv.last.y;
     mv.last = { x: e.clientX, y: e.clientY };
     mv.theta -= dx * 0.008;
-    mv.phi = Math.max(0.08, Math.min(Math.PI - 0.08, mv.phi - dy * 0.006));
+    mv.phi -= dy * 0.006;   // 不设限, 可以翻到任意角度
     mv.dirty = true;
   });
   ["pointerup", "pointercancel"].forEach((ev) =>
@@ -714,7 +717,7 @@ async function loadMeshList() {
     const d = await (await fetch("/api/meshes")).json();
     const list = d.meshes || [];
     $("#meshSelect").innerHTML = list.length
-      ? list.map((m) => `<option value="${m.name}">${m.name}（${m.size_mb} MB）</option>`).join("")
+      ? list.map((m) => `<option value="${m.name}">${m.name}（${m.empty ? "空文件 · 重建失败" : m.size_mb + " MB"}）</option>`).join("")
       : '<option value="">data/meshes 下没有 PLY</option>';
     const want = new URLSearchParams(location.search).get("mesh");
     if (want && list.some((m) => m.name === want)) $("#meshSelect").value = want;

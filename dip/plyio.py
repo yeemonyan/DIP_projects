@@ -23,6 +23,8 @@ _TYPES = {
 def read_ply(path: str | Path) -> dict:
     """返回 {vertices, colors, normals, faces}，缺失的字段为 None。"""
     path = Path(path)
+    if path.stat().st_size == 0:
+        raise ValueError("PLY 文件为空（0 字节）")
     with open(path, "rb") as f:
         if f.readline().strip() != b"ply":
             raise ValueError("不是 PLY 文件")
@@ -54,8 +56,8 @@ def read_ply(path: str | Path) -> dict:
 
     v_el = next((e for e in elements if e["name"] == "vertex"), None)
     f_el = next((e for e in elements if e["name"] == "face"), None)
-    if v_el is None:
-        raise ValueError("PLY 里没有顶点")
+    if v_el is None or v_el["count"] == 0:
+        raise ValueError("PLY 里没有顶点（可能重建失败，文件是空的）")
 
     if fmt == "ascii":
         return _read_ascii(body, v_el, f_el)
