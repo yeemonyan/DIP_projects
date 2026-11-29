@@ -402,7 +402,21 @@ $("#camSnap").onclick = async () => {
 /* ---------------- 三维重建 ---------------- */
 const canvas = $("#cloudCanvas");
 const cctx = canvas.getContext("2d");
-const view = { yaw: 0.55, pitch: 0.16, zoom: 1.05, dragging: false, spin: true, cloud: null, last: null, pointSize: 2, shade: true };
+const view = { yaw: 0.55, pitch: 0.16, zoom: 1.05, dragging: false, spin: true, cloud: null, last: null, pointSize: 2, shade: true, R: null };
+
+/* ---- 3x3 旋转矩阵工具（行主序）: 用累积旋转代替 yaw/pitch，避免极点和角度上限 ---- */
+function rotX(t) { const c = Math.cos(t), s = Math.sin(t); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+function rotY(t) { const c = Math.cos(t), s = Math.sin(t); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+function matMul3(a, b) {
+  const o = new Array(9);
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      o[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+    }
+  }
+  return o;
+}
+view.R = matMul3(rotX(view.pitch), rotY(view.yaw));
 
 /* 点云"面片"刷: radius 决定每个点铺开多大, 相邻面片重叠就能把缝隙填上 */
 const _splatCache = {};
@@ -440,18 +454,17 @@ function drawCloud() {
   for (let i = 0; i < d.length; i += 4) { d[i] = 243; d[i + 1] = 244; d[i + 2] = 247; d[i + 3] = 255; }
   zbuf.fill(1e9);
 
-  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
-  const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  const R = view.R;
+  const r0 = R[0], r1 = R[1], r2 = R[2], r3 = R[3], r4 = R[4], r5 = R[5], r6 = R[6], r7 = R[7], r8 = R[8];
   const f = 1.15 * Math.min(W, H) * view.zoom;
   const cx = W / 2, cyy = H / 2, n = cl.n, X = cl.xyz, C = cl.rgb;
   const offs = splatOffsets(view.pointSize);
 
   for (let i = 0; i < n; i++) {
     const x0 = X[3 * i], y0 = X[3 * i + 1], z0 = X[3 * i + 2];
-    const x1 = cy * x0 + sy * z0;
-    const z1 = -sy * x0 + cy * z0;
-    const y1 = cp * y0 - sp * z1;
-    const z2 = sp * y0 + cp * z1;
+    const x1 = r0 * x0 + r1 * y0 + r2 * z0;
+    const y1 = r3 * x0 + r4 * y0 + r5 * z0;
+    const z2 = r6 * x0 + r7 * y0 + r8 * z0;
     const zc = z2 + 2.6;
     if (zc <= 0.05) continue;
     const u = (cx + f * x1 / zc) | 0;
@@ -500,7 +513,7 @@ function drawCloud() {
 
 function loopCloud() {
   if (document.hidden || $('#tab-recon').hidden) { requestAnimationFrame(loopCloud); return; }
-  if (view.spin && !view.dragging && view.cloud) { view.yaw += 0.003; dirty = true; }
+  if (view.spin && !view.dragging && view.cloud) { view.R = matMul3(rotY(0.003), view.R); dirty = true; }
   if (dirty && view.cloud) { drawCloud(); dirty = false; }
   requestAnimationFrame(loopCloud);
 }
@@ -520,8 +533,8 @@ window.addEventListener("pointermove", (e) => {
   if (!view.last) { view.last = { x: e.clientX, y: e.clientY }; return; }
   const dx = e.clientX - view.last.x, dy = e.clientY - view.last.y;
   view.last = { x: e.clientX, y: e.clientY };
-  view.yaw += dx * 0.008;                       // 不设上限, 可以一直转
-  view.pitch += dy * 0.006;   // 不设限, 可以翻到正面/背面
+  // 累积旋转（trackball）：先绕屏幕 Y 轴转 dx，再绕屏幕 X 轴转 dy。没有极点、没有上限。
+  view.R = matMul3(matMul3(rotX(dy * 0.006), rotY(dx * 0.008)), view.R);
   dirty = true;
 });
 ["pointerup", "pointercancel"].forEach((ev) =>
@@ -598,8 +611,9 @@ async function loadReconSeqs() {
 }
 
 /* ---------------- 模型（three.js 渲染 PLY） ---------------- */
-const mv = { renderer: null, scene: null, camera: null, obj: null,
-             theta: 0.72, phi: 1.05, radius: 2.8, dirty: true, dragging: false, spin: true, last: null };
+const mv = { renderer: null, scene: null, camera: null, obj: null, quat: null,
+             radius: 2.8, dirty: true, dragging: false, spin: true, last: null };
+const _YAXIS = { x: 0, y: 1, z: 0 };
 
 function b64ToTyped(b64, Ctor) {
   const bin = atob(b64);
@@ -626,6 +640,7 @@ function initMeshViewer() {
   const d2 = new THREE.DirectionalLight(0xffffff, 0.7); d2.position.set(-1.2, -0.8, -1.0); scene.add(d2);
 
   mv.renderer = renderer; mv.scene = scene; mv.camera = camera;
+  mv.quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.35, 0.6, 0, "XYZ"));
 
   const el = renderer.domElement;
   el.addEventListener("pointerdown", (e) => {
@@ -640,8 +655,9 @@ function initMeshViewer() {
     if (!mv.last) { mv.last = { x: e.clientX, y: e.clientY }; return; }
     const dx = e.clientX - mv.last.x, dy = e.clientY - mv.last.y;
     mv.last = { x: e.clientX, y: e.clientY };
-    mv.theta -= dx * 0.008;
-    mv.phi -= dy * 0.006;   // 不设限, 可以翻到任意角度
+    // trackball：把旋转累积到物体自己的四元数上，相机固定不动 —— 没有极点、没有角度上限
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(dy * 0.006, dx * 0.008, 0, "XYZ"));
+    mv.quat.premultiply(q);
     mv.dirty = true;
   });
   ["pointerup", "pointercancel"].forEach((ev) =>
@@ -665,14 +681,15 @@ function initMeshViewer() {
 
 function loopMesh() {
   if (mv.renderer) {
-    if (mv.spin && !mv.dragging) { mv.theta += 0.0035; mv.dirty = true; }
+    if (mv.spin && !mv.dragging && mv.quat) {
+      mv.quat.premultiply(new THREE.Quaternion().setFromAxisAngle(_YAXIS, 0.0035));
+      mv.dirty = true;
+    }
     if (mv.dirty && mv.obj) {
       const { camera } = mv;
-      camera.position.set(
-        mv.radius * Math.sin(mv.phi) * Math.sin(mv.theta),
-        mv.radius * Math.cos(mv.phi),
-        mv.radius * Math.sin(mv.phi) * Math.cos(mv.theta));
+      camera.position.set(0, 0, mv.radius);   // 相机固定在 +Z，旋转的是物体
       camera.lookAt(0, 0, 0);
+      mv.obj.quaternion.copy(mv.quat);
       mv.renderer.render(mv.scene, camera);
       mv.dirty = false;
     }
@@ -703,11 +720,12 @@ function setMeshObject(d) {
   }
   mv.scene.add(obj);
   mv.obj = obj;
+  if (mv.quat) obj.quaternion.copy(mv.quat);
 
   // 视角自适应
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3()).length() || 2;
-  mv.radius = size * 1.12;
+  mv.radius = size * 1.05;
   mv.dirty = true;
   return { box, size };
 }
@@ -740,7 +758,7 @@ async function loadMesh() {
       ["顶点", d.n_vertices.toLocaleString()],
       ["面片", d.n_faces ? d.n_faces.toLocaleString() : "—"],
       ["文件", d.size_mb + " MB"],
-      ["尺度", d.radius_m + " m"],
+      ["半径", d.radius_m],
       ["加载", ((performance.now() - t0) / 1000).toFixed(1) + "s"],
     ]);
     setStatus("已加载");
