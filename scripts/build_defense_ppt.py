@@ -292,6 +292,10 @@ def build():
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(OUT))
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
     return OUT
 
 
